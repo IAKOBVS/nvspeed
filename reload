@@ -2,6 +2,6 @@
 BIN=nvspeed
 LOG_FILE=/tmp/nvspeed.log
 sudo killall "$BIN"
-make
-sudo make install
+python3 build.py build
+sudo python3 build.py install
 nohup sudo nvspeed >"$LOG_FILE" 2>&1 &

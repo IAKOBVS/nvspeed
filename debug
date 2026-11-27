@@ -1,4 +1,4 @@
 #!/bin/sh
-make clean
-CPPFLAGS=-DDEBUG=1 make
+python3 build.py clean
+CPPFLAGS=-DDEBUG=1 python3 build.py build
 sudo ./nvspeed
