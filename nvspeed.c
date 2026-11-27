@@ -18,8 +18,48 @@
 
 #include "macros.h"
 
+/**
+ * @brief Sleep interval between fan-control loop iterations.
+ *
+ * Holds INTERVAL seconds and zero nanoseconds; tests may shorten it to avoid
+ * real delays while driving nv_mainloop with fake NVML data.
+ *
+ * @pre INTERVAL is a non-negative compile-time constant.
+ * @return void A variable has no return value.
+ * @post Initialized to INTERVAL seconds at program start.
+ * @par Side Effects:
+ *   Read by nanosleep in nv_mainloop; no other global is modified.
+ * @par Threading and Reentrancy:
+ *   Not synchronized; intended for single-threaded daemon initialization.
+ *
+ * @note Tests reset this value to zero before invoking nv_mainloop.
+ * @anchor spec_global_nv_ts
+ */
 static struct timespec nv_ts = { .tv_sec = INTERVAL, .tv_nsec = 0 };
 
+/**
+ * @brief nv_nvmlDeviceGetTemperature: read a GPU temperature through the configured NVML API.
+ *
+ * Uses nvmlDeviceGetTemperatureV when USE_NVML_DEVICEGETTEMPERATUREV is enabled,
+ * otherwise falls back to nvmlDeviceGetTemperature. On success it stores the
+ * temperature in Celsius degrees in *temp.
+ *
+ * @pre device is a valid NVML device handle; temp is non-NULL and writable.
+ * @param nvmlDevice_t device NVML device handle to query.
+ * @param nvmlTemperatureSensors_t sensorType NVML temperature sensor selector.
+ * @param unsigned int *temp Output location receiving the temperature in degrees C.
+ *
+ * @return nvmlReturn_t NVML_SUCCESS on success, or an NVML error code on failure.
+ * @post On success, *temp contains the queried temperature; on failure, *temp may be
+ *   unchanged or contain the value written by the NVML call.
+ * @par Side Effects:
+ *   Calls into NVML; no global state is modified by this wrapper.
+ * @par Threading and Reentrancy:
+ *   Thread safety depends on NVML; this wrapper keeps no static mutable state.
+ *
+ * @note The V-API path initializes an nvmlTemperature_t with version nvmlTemperature_v1.
+ * @anchor spec_nv_nvmlDeviceGetTemperature
+ */
 static nvmlReturn_t
 nv_nvmlDeviceGetTemperature(nvmlDevice_t device, nvmlTemperatureSensors_t sensorType, unsigned int *temp)
 {
@@ -35,19 +75,137 @@ nv_nvmlDeviceGetTemperature(nvmlDevice_t device, nvmlTemperatureSensors_t sensor
 #endif
 }
 
+/**
+ * @brief Active temperature-to-fan-speed curve.
+ *
+ * Points at the medium, high, or default curve selected by CLI parsing.
+ *
+ * @pre The pointed-to table has at least 120 entries indexed by temperature.
+ * @return void A variable has no return value.
+ * @post Points to FAN_CURVE_DEFAULT until main selects another curve.
+ * @par Side Effects:
+ *   Read by nv_mainloop to compute fan speeds; no side effects on its own.
+ * @par Threading and Reentrancy:
+ *   Not synchronized; assigned during single-threaded startup.
+ *
+ * @note Tests may reassign it to a local table to exercise curve validation.
+ * @anchor spec_global_nv_temptospeed
+ */
 static const unsigned char *nv_temptospeed = FAN_CURVE_DEFAULT;
 /* Global variables */
+/**
+ * @brief Per-GPU fan control state discovered by nv_init.
+ *
+ * @pre device is a valid NVML handle; speed_last is a fan percentage in 0-100.
+ * @return void A type has no return value.
+ * @post Initialized objects hold a device handle, fan count, and last applied speed.
+ * @par Side Effects:
+ *   None; plain data type.
+ * @par Threading and Reentrancy:
+ *   No synchronization is provided; mutated by nv_init and nv_mainloop.
+ *
+ * @note num_fans selects how many SetFanSpeed_v2 calls nv_mainloop makes.
+ * @anchor spec_type_nv_ty
+ */
 typedef struct {
 	nvmlDevice_t device;
 	unsigned int num_fans;
 	unsigned int speed_last;
 } nv_ty;
+/**
+ * @brief Heap array of per-GPU fan state.
+ *
+ * @pre Allocated by nv_init with nv_device_count entries when initialized.
+ * @return void A variable has no return value.
+ * @post Freed by nv_cleanup; production leaves the pointer dangling after free.
+ * @par Side Effects:
+ *   Read and written by nv_init, nv_mainloop, and nv_cleanup.
+ * @par Threading and Reentrancy:
+ *   Not synchronized; single-threaded daemon ownership.
+ *
+ * @note Tests reset the pointer to NULL after nv_cleanup to avoid a double free.
+ * @anchor spec_global_nv
+ */
 static nv_ty *nv;
+/**
+ * @brief Number of NVML devices discovered during initialization.
+ *
+ * @pre Set only by nvmlDeviceGetCount in nv_init.
+ * @return void A variable has no return value.
+ * @post Bounds the device loops in nv_init, nv_mainloop, and nv_cleanup.
+ * @par Side Effects:
+ *   Read by control loops; no side effects on its own.
+ * @par Threading and Reentrancy:
+ *   Not synchronized; single-threaded daemon ownership.
+ *
+ * @note Tests set this directly when driving fake devices.
+ * @anchor spec_global_nv_device_count
+ */
 static unsigned int nv_device_count;
+/**
+ * @brief Whether nvmlInit succeeded and cleanup must restore NVML state.
+ *
+ * @pre Set after a successful nvmlInit call in nv_init.
+ * @return void A variable has no return value.
+ * @post Initialized to zero; nv_cleanup skips NVML restore/shutdown when zero.
+ * @par Side Effects:
+ *   Read by nv_cleanup to guard NVML calls.
+ * @par Threading and Reentrancy:
+ *   Not synchronized; single-threaded daemon ownership.
+ *
+ * @note Tests reset it after cleanup assertions to preserve isolation.
+ * @anchor spec_global_nv_inited
+ */
 static int nv_inited;
+/**
+ * @brief Last NVML status observed by initialization, loop, or error paths.
+ *
+ * @pre Starts as NVML_SUCCESS; updated before fatal checks.
+ * @return void A variable has no return value.
+ * @post Fatal paths pass it to DIE_GRACEFUL/nv_exit for diagnostics.
+ * @par Side Effects:
+ *   Read by DIE_GRACEFUL paths and by nv_exit.
+ * @par Threading and Reentrancy:
+ *   Not synchronized; mutated by the single-threaded daemon.
+ *
+ * @note Tests inject errors by assigning fake NVML return values here.
+ * @anchor spec_global_nv_ret
+ */
 static nvmlReturn_t nv_ret = NVML_SUCCESS;
+/**
+ * @brief Signal flag requesting main-loop shutdown.
+ *
+ * @pre Written only by nv_sig_handler and reset by tests before startup.
+ * @return void A variable has no return value.
+ * @post Nonzero causes nv_mainloop to stop at its next iteration boundary.
+ * @par Side Effects:
+ *   Asynchronous signal writes are visible to the control loop.
+ * @par Threading and Reentrancy:
+ *   Declared volatile sig_atomic_t for safe signal-handler access.
+ *
+ * @note No cleanup is performed in the handler itself.
+ * @anchor spec_global_nv_quit
+ */
 static volatile sig_atomic_t nv_quit;
 
+/**
+ * @brief nv_mode_cleanup: remove nvspeed runtime files and directory.
+ *
+ * Unlinks the temp, curve, and lock files under NVSPEED_PATH and removes the
+ * directory. Errors are intentionally ignored to make cleanup best-effort.
+ *
+ * @pre NVSPEED_PATH and file-name macros are valid C strings.
+ *
+ * @return void No value is returned.
+ * @post Runtime files are removed when permitted by the filesystem; failures are ignored.
+ * @par Side Effects:
+ *   Performs unlink/rmdir filesystem operations.
+ * @par Threading and Reentrancy:
+ *   Not synchronized; safe only when no concurrent cleanup/setup uses the same paths.
+ *
+ * @note Best-effort cleanup used from normal and error-exit paths.
+ * @anchor spec_nv_mode_cleanup
+ */
 static void
 nv_mode_cleanup(void)
 {
@@ -57,6 +215,25 @@ nv_mode_cleanup(void)
 	(void)rmdir(NVSPEED_PATH);
 }
 
+/**
+ * @brief nv_cleanup: restore NVML fan policy, shut down NVML, and release resources.
+ *
+ * Performs mode cleanup, restores automatic fan policy for discovered fans when
+ * NVML was initialized, shuts down NVML, and frees the global device array.
+ *
+ * @pre Global NVML/device state is either uninitialized or initialized by nv_init/nv_mainloop.
+ *
+ * @return void No value is returned.
+ * @post NVML is shut down if it was initialized; nv is freed; runtime files are best-effort removed.
+ * @par Side Effects:
+ *   Calls NVML restore/shutdown APIs, frees heap memory, writes warnings to stderr,
+ *   and removes runtime files through nv_mode_cleanup.
+ * @par Threading and Reentrancy:
+ *   Not thread-safe; mutates global nv, nv_device_count, and nv_inited.
+ *
+ * @note Called from normal exit and nv_exit error paths.
+ * @anchor spec_nv_cleanup
+ */
 static void
 nv_cleanup(void)
 {
@@ -76,6 +253,25 @@ nv_cleanup(void)
 	free(nv);
 }
 
+/**
+ * @brief nv_exit: report an NVML/error condition, clean up, and terminate the process.
+ *
+ * Prints errno information when set, prints the NVML error string for ret, runs
+ * nv_cleanup, and exits with success for NVML_SUCCESS or failure otherwise.
+ *
+ * @pre ret is a valid nvmlReturn_t value.
+ * @param nvmlReturn_t ret NVML status or NVML_SUCCESS for graceful success exit.
+ *
+ * @return void This function does not return.
+ * @post Process has terminated via _Exit.
+ * @par Side Effects:
+ *   Writes diagnostics to stderr, performs cleanup side effects, and terminates process.
+ * @par Threading and Reentrancy:
+ *   Not reentrant; calls cleanup on global state and terminates the process.
+ *
+ * @note Uses _Exit to avoid running atexit handlers after a fatal NVML path.
+ * @anchor spec_nv_exit
+ */
 static void
 nv_exit(nvmlReturn_t ret)
 {
@@ -86,6 +282,25 @@ nv_exit(nvmlReturn_t ret)
 	_Exit(ret == NVML_SUCCESS ? EXIT_SUCCESS : EXIT_FAILURE);
 }
 
+/**
+ * @brief nv_sig_handler: record a termination signal for the main loop.
+ *
+ * Sets the volatile sig_atomic_t nv_quit flag so nv_mainloop exits on its next
+ * iteration boundary.
+ *
+ * @pre Installed as a signal handler for process signals such as SIGTERM/SIGINT/SIGHUP.
+ * @param int signum Signal number delivered by the kernel.
+ *
+ * @return void No value is returned.
+ * @post nv_quit is set to 1.
+ * @par Side Effects:
+ *   Writes nv_quit.
+ * @par Threading and Reentrancy:
+ *   Async-signal-safe in intent; only writes a volatile sig_atomic_t and ignores signum.
+ *
+ * @note The handler does not perform cleanup directly.
+ * @anchor spec_nv_sig_handler
+ */
 static void
 nv_sig_handler(int signum)
 {
@@ -93,6 +308,24 @@ nv_sig_handler(int signum)
 	(void)signum;
 }
 
+/**
+ * @brief nv_sig_setup: install signal handlers for graceful daemon shutdown.
+ *
+ * Registers nv_sig_handler for SIGTERM, SIGINT, and SIGHUP. On registration
+ * failure it exits through DIE_GRACEFUL.
+ *
+ * @pre Global nv_ret contains the current NVML status for graceful failure reporting.
+ *
+ * @return void No value is returned on success.
+ * @post On success, termination signals set nv_quit; on failure, process exits.
+ * @par Side Effects:
+ *   Installs signal handlers; may write diagnostics and terminate on failure.
+ * @par Threading and Reentrancy:
+ *   Should be called during single-threaded initialization before main loop.
+ *
+ * @note Uses DIE_GRACEFUL so NVML/runtime cleanup is attempted on failure.
+ * @anchor spec_nv_sig_setup
+ */
 static void
 nv_sig_setup(void)
 {
@@ -104,6 +337,24 @@ nv_sig_setup(void)
 		DIE_GRACEFUL(nv_ret);
 }
 
+/**
+ * @brief nv_init: initialize NVML and discover controllable GPU fan devices.
+ *
+ * Sets up signals, initializes NVML, queries device count, allocates the global
+ * device array, and populates per-device handles, fan counts, and last speeds.
+ *
+ * @pre Process has permission to access NVML; global state is uninitialized.
+ *
+ * @return int Returns 0 on success; fatal NVML/setup failures terminate via DIE_GRACEFUL.
+ * @post On success, nv_inited is set, nv contains nv_device_count entries, and fan metadata is cached.
+ * @par Side Effects:
+ *   Installs signal handlers, calls NVML APIs, allocates heap memory, writes debug/errors.
+ * @par Threading and Reentrancy:
+ *   Not thread-safe; initializes global nv state.
+ *
+ * @note Validates STEPDOWN_MAX against the active curve minimum to avoid unsigned underflow.
+ * @anchor spec_nv_init
+ */
 static int
 nv_init(void)
 {
@@ -144,6 +395,26 @@ nv_init(void)
 	return 0;
 }
 
+/**
+ * @brief nv_step: compute the next fan speed with a bounded ramp-down.
+ *
+ * Limits speed decreases to STEPDOWN_MAX per update while allowing immediate
+ * increases to the requested speed.
+ *
+ * @pre speed and last_speed are fan percentages in the expected 0-100 range.
+ * @param unsigned int speed Requested target speed from the fan curve.
+ * @param unsigned int last_speed Previously applied fan speed.
+ *
+ * @return unsigned int The speed to apply for this update.
+ * @post Return value is >= requested ramp-down floor and never increases above speed.
+ * @par Side Effects:
+ *   None.
+ * @par Threading and Reentrancy:
+ *   Pure function; thread-safe and reentrant.
+ *
+ * @note Prevents abrupt fan slowdowns that could cause temperature spikes.
+ * @anchor spec_nv_step
+ */
 static ATTR_INLINE unsigned int
 nv_step(unsigned int speed, unsigned int last_speed)
 {
@@ -152,12 +423,60 @@ nv_step(unsigned int speed, unsigned int last_speed)
 	return (speed > low) ? speed : low;
 }
 
+/**
+ * @brief Open descriptor for the millidegree temperature output file.
+ *
+ * @pre Set by nv_temp_init when NVSPEED_PRINT_TEMP is enabled.
+ * @return void A variable has no return value.
+ * @post Remains open for the process lifetime; nv_cleanup removes the path.
+ * @par Side Effects:
+ *   Written through by nv_temp_write with pwrite at offset zero.
+ * @par Threading and Reentrancy:
+ *   Not synchronized; owned by the single control loop.
+ *
+ * @note Compiled out when NVSPEED_PRINT_TEMP is 0.
+ * @anchor spec_global_global_fd_temp
+ */
 #if NVSPEED_PRINT_TEMP
 static int global_fd_temp = -1;
 #endif
+/**
+ * @brief Byte length of the last temperature text written to the file.
+ *
+ * @pre Updated only by nv_temp_write.
+ * @return void A variable has no return value.
+ * @post Equals the length of "<temp>000\\n" after a successful write.
+ * @par Side Effects:
+ *   Compared against the new length to decide whether to ftruncate.
+ * @par Threading and Reentrancy:
+ *   Not synchronized; owned by the single control loop.
+ *
+ * @note Tests reset it between temperature-write cases.
+ * @anchor spec_global_global_temp_old_sz
+ */
 static unsigned int global_temp_old_sz = 0;
 
 /* Not nul-terminated */
+/**
+ * @brief c_utoa_lt3_p: format an unsigned integer < 1000 into a character buffer.
+ *
+ * Writes decimal ASCII digits for num into buf without NUL termination and
+ * returns a pointer to the byte after the last written digit.
+ *
+ * @pre buf points to at least 3 writable bytes; num is expected to be <= 999.
+ * @param unsigned int num Value to format.
+ * @param char *buf Destination buffer for decimal digits.
+ *
+ * @return char * Pointer one past the last digit written.
+ * @post buf contains the decimal representation of num; no NUL terminator is written.
+ * @par Side Effects:
+ *   Writes to caller-provided buffer.
+ * @par Threading and Reentrancy:
+ *   Reentrant; no shared mutable state.
+ *
+ * @note Specialized for small temperature/fan values to avoid printf overhead.
+ * @anchor spec_c_utoa_lt3_p
+ */
 static ATTR_INLINE char *
 c_utoa_lt3_p(unsigned int num, char *buf)
 {
@@ -176,6 +495,24 @@ c_utoa_lt3_p(unsigned int num, char *buf)
 	return buf + 1;
 }
 
+/**
+ * @brief nv_temp_init: create and permission the GPU temperature output file.
+ *
+ * Opens/creates NVSPEED_PATH/NVSPEED_FILE_TEMP for writing and sets it readable
+ * by user/group/other and writable by user.
+ *
+ * @pre NVSPEED_PATH exists or can be used by caller setup; NVSPEED_PRINT_TEMP feature enabled.
+ *
+ * @return int File descriptor on success; fatal errors terminate via DIE_GRACEFUL.
+ * @post On success, temperature file exists with mode 0644 and an open writable fd is returned.
+ * @par Side Effects:
+ *   Creates/opens file, changes file mode, may write diagnostics and terminate.
+ * @par Threading and Reentrancy:
+ *   Not thread-safe with concurrent setup/cleanup of same path.
+ *
+ * @note Returned fd is used by nv_temp_write; caller lifecycle is process lifetime.
+ * @anchor spec_nv_temp_init
+ */
 static int
 nv_temp_init(void)
 {
@@ -191,6 +528,27 @@ nv_temp_init(void)
 	return fd;
 }
 
+/**
+ * @brief nv_temp_write: write GPU temperature to the temp file in millidegrees.
+ *
+ * Formats temp as decimal, appends "000\n" to mimic hwmon millidegrees, truncates
+ * the file when output length changes, and writes with pwrite at offset 0.
+ *
+ * @pre fd is an open writable descriptor; old_temp_len points to writable storage.
+ * @param int fd File descriptor for the temperature file.
+ * @param unsigned int temp Temperature in degrees Celsius.
+ * @param unsigned int *old_temp_len In/out previous byte length written.
+ *
+ * @return int Returns 0 on success; fatal write/truncate errors terminate via DIE_GRACEFUL.
+ * @post On success, file contains "<temp>000\n" and *old_temp_len matches written size.
+ * @par Side Effects:
+ *   Calls ftruncate and pwrite on the filesystem descriptor.
+ * @par Threading and Reentrancy:
+ *   Not thread-safe for concurrent writes to same fd/old_temp_len.
+ *
+ * @note Uses pwrite to avoid moving file offset.
+ * @anchor spec_nv_temp_write
+ */
 static int
 nv_temp_write(int fd, unsigned int temp, unsigned int *old_temp_len)
 {
@@ -210,6 +568,25 @@ nv_temp_write(int fd, unsigned int temp, unsigned int *old_temp_len)
 	return 0;
 }
 
+/**
+ * @brief nv_mainloop: periodically read GPU temperatures and apply fan speeds.
+ *
+ * Initializes optional temp output, then loops until nv_quit is set: reads each
+ * GPU temperature, computes target speed from nv_temptospeed, applies nv_step,
+ * updates fan speeds when changed, optionally writes max temp, and sleeps INTERVAL.
+ *
+ * @pre nv_init succeeded; nv, nv_device_count, and nv_temptospeed are valid.
+ *
+ * @return void No value is returned.
+ * @post Returns after nv_quit becomes set; fans retain last applied speeds until cleanup restores policy.
+ * @par Side Effects:
+ *   Calls NVML get/set APIs, nanosleep, optional file writes, debug logging, and may terminate on NVML failure.
+ * @par Threading and Reentrancy:
+ *   Not thread-safe; mutates global device state and uses global signal flag.
+ *
+ * @note The loop is the daemon's steady-state control path.
+ * @anchor spec_nv_mainloop
+ */
 static void
 nv_mainloop(void)
 {
@@ -253,6 +630,27 @@ nv_mainloop(void)
 	}
 }
 
+/**
+ * @brief nv_puts_len: write a fixed-length buffer to a named file.
+ *
+ * Opens filename with O_WRONLY|oflag, writes len bytes from buf, and closes fd.
+ *
+ * @pre filename is a valid path; buf points to at least len readable bytes.
+ * @param const char *filename Target filesystem path.
+ * @param int oflag Additional open flags (e.g., O_CREAT|O_EXCL).
+ * @param const char *buf Bytes to write.
+ * @param unsigned int len Number of bytes to write.
+ *
+ * @return int Returns 0 on success, -1 on open/write/close failure.
+ * @post On success, len bytes have been written; on failure, file state is unspecified.
+ * @par Side Effects:
+ *   Performs open/write/close filesystem operations; sets errno on failure.
+ * @par Threading and Reentrancy:
+ *   Reentrant with respect to global state, but not atomic with concurrent file users.
+ *
+ * @note Used for lock and curve files during mode setup.
+ * @anchor spec_nv_puts_len
+ */
 static int
 nv_puts_len(const char *filename, int oflag, const char *buf, unsigned int len)
 {
@@ -269,6 +667,24 @@ nv_puts_len(const char *filename, int oflag, const char *buf, unsigned int len)
 	return 0;
 }
 
+/**
+ * @brief nv_mode_setup: create runtime directory, lock file, and curve metadata.
+ *
+ * Ensures NVSPEED_PATH exists, creates an exclusive lock file, writes the active
+ * curve name when medium/high is selected, and chmods the curve file.
+ *
+ * @pre nv_temptospeed points to default/medium/high curve table.
+ *
+ * @return void No value is returned on success.
+ * @post On success, runtime directory/lock/curve metadata exist; on failure, process exits.
+ * @par Side Effects:
+ *   Creates directory/files, writes files, changes permissions, prints errors, may exit.
+ * @par Threading and Reentrancy:
+ *   Not thread-safe; intended for single-instance startup.
+ *
+ * @note The exclusive lock file prevents multiple nvspeed instances.
+ * @anchor spec_nv_mode_setup
+ */
 static void
 nv_mode_setup(void)
 {
@@ -298,6 +714,20 @@ nv_mode_setup(void)
 	}
 }
 
+/**
+ * @brief Text printed to stderr for invalid or help CLI arguments.
+ *
+ * @pre None; initialized at translation-unit load.
+ * @return void A variable has no return value.
+ * @post Remains constant for the process lifetime.
+ * @par Side Effects:
+ *   Read by main; writing it to a stream has no extra side effects.
+ * @par Threading and Reentrancy:
+ *   Immutable after initialization; safe to read concurrently.
+ *
+ * @note Printed verbatim, including the trailing newline of the last line.
+ * @anchor spec_global_usage
+ */
 static const char *usage = "Usage: nvspeed [OPTIONS]...\n"
                            "Options:\n"
                            "  --medium\n"
@@ -305,6 +735,26 @@ static const char *usage = "Usage: nvspeed [OPTIONS]...\n"
                            "  --high\n"
                            "    High fan speed.\n";
 
+/**
+ * @brief main: parse CLI arguments, initialize nvspeed, and run the daemon loop.
+ *
+ * Accepts optional --medium/--high to select fan curve, sets up runtime files,
+ * initializes NVML, runs nv_mainloop, and cleans up before exiting.
+ *
+ * @pre argc/argv are a valid C program argument vector.
+ * @param int argc Argument count.
+ * @param char **argv Argument vector.
+ *
+ * @return int EXIT_SUCCESS on normal shutdown; exits/fails on invalid args or init errors.
+ * @post On normal return, NVML and runtime resources have been cleaned up.
+ * @par Side Effects:
+ *   Parses CLI, writes stdout/stderr, creates runtime files, initializes NVML, controls fans.
+ * @par Threading and Reentrancy:
+ *   Program entry point; not reentrant.
+ *
+ * @note Invalid arguments print usage to stderr and exit with failure.
+ * @anchor spec_main_nvspeed
+ */
 int
 main(int argc, char **argv)
 {
