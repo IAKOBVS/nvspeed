@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +14,22 @@ from typing import Final, Sequence, cast
 
 USAGE: Final[str] = "usage: python3 build.py {build|test|all|clean|distclean|config|install|uninstall|spec-check|help}"
 TEST_BINARIES: Final[tuple[str, ...]] = ("test", "test_print", "test_notemp")
+TEST_TMP_DIRS: Final[tuple[str, ...]] = ("nvspeed-it", "nvspeed-print-it", "nvspeed-notemp")
+TEST_TMP_FILES: Final[tuple[str, ...]] = (
+    "nvspeed-stderr.log",
+    "nvspeed-evidence",
+    "nvspeed-cli-stdout",
+    "nvspeed-print-stderr.log",
+    "nvspeed-print-stdout.log",
+)
+TEST_TMP_PATTERNS: Final[tuple[str, ...]] = (
+    "nvspeed-write-*",
+    "nvspeed-ftrunc-*",
+    "nvspeed-pwrite-*",
+    "nvspeed-puts0-*",
+    "nvspeed-puts1-*",
+    "nvspeed-puts2-*",
+)
 TEST_TARGETS: Final[tuple[tuple[str, str, tuple[str, ...]], ...]] = (
     ("test", "tests/tests.c", ()),
     ("test_print", "tests/test_print.c", ("-Wno-analyzer-fd-leak",)),
@@ -39,6 +56,11 @@ BASE_CFLAGS: Final[tuple[str, ...]] = (
     "-Wunused",
     "-Wwrite-strings",
 )
+PROFILES: Final[frozenset[str]] = frozenset({"dev", "release"})
+DEV_DROP_FLAGS: Final[frozenset[str]] = frozenset({"-flto", "-fanalyzer", "-march=native"})
+PROFILE_ENV: Final[str] = "NVSPEED_PROFILE"
+CCACHE_ENV: Final[str] = "NVSPEED_CCACHE"
+TMPDIR_ENV: Final[str] = "NVSPEED_TEST_TMPDIR"
 SPEC_FILES: Final[tuple[str, ...]] = ("nvspeed.c", "nvspeed-print.c", "macros.h", "config.def.h")
 SPEC_TAGS: Final[tuple[str, ...]] = (
     "@brief",
@@ -74,6 +96,113 @@ class CommandResult:
     stderr: str
 
 
+@dataclass(frozen=True)
+class AnchorCoverage:
+    tests: tuple[str, ...] = ()
+    exemption: str = ""
+
+
+def covered(*tests: str) -> AnchorCoverage:
+    return AnchorCoverage(tests)
+
+
+def exempt(reason: str) -> AnchorCoverage:
+    return AnchorCoverage((), reason)
+
+
+ANCHOR_COVERAGE: Final[dict[str, AnchorCoverage]] = {
+    "spec_global_nv_ts": exempt("state-only global; covered by nv_step and mainloop tests"),
+    "spec_nv_nvmlDeviceGetTemperature": covered(
+        "test_spec_nv_nvmlDeviceGetTemperature_success",
+        "test_spec_nv_nvmlDeviceGetTemperature_failure",
+    ),
+    "spec_global_nv_temptospeed": exempt("configuration global; covered by mode setup and mainloop tests"),
+    "spec_type_nv_ty": exempt("type declaration; exercised by all device-state tests"),
+    "spec_global_nv": exempt("device array global; covered by init and mainloop tests"),
+    "spec_global_nv_device_count": exempt("count global; covered by init and mainloop tests"),
+    "spec_global_nv_inited": exempt("init flag global; covered by init and cleanup tests"),
+    "spec_global_nv_ret": exempt("NVML status global; covered by failure-path tests"),
+    "spec_global_nv_quit": exempt("quit flag global; covered by mainloop stop tests"),
+    "spec_nv_mode_cleanup": covered(
+        "test_spec_nv_cleanup_side_effects", "test_spec_nv_cleanup_noinit"
+    ),
+    "spec_nv_cleanup": covered("test_spec_nv_cleanup_side_effects", "test_spec_nv_cleanup_noinit"),
+    "spec_nv_exit": covered("test_spec_nv_exit_status_and_diagnostics"),
+    "spec_nv_sig_handler": covered(
+        "test_spec_signal_lock_integration", "test_spec_main_cli_modes"
+    ),
+    "spec_nv_sig_setup": covered("test_spec_nv_sig_setup_installs_handlers"),
+    "spec_nv_init": covered("test_spec_nv_init_success", "test_spec_nv_init_failure_paths"),
+    "spec_nv_step": covered("test_spec_nv_step_all_paths"),
+    "spec_global_global_fd_temp": exempt("file-descriptor global; covered by temp init/write tests"),
+    "spec_global_global_temp_old_sz": exempt("length global; covered by temp write tests"),
+    "spec_c_utoa_lt3_p": covered("test_spec_c_utoa_lt3_p_boundaries"),
+    "spec_nv_temp_init": covered(
+        "test_spec_nv_temp_init_success",
+        "test_spec_nv_temp_init_open_failure",
+        "test_spec_nv_temp_init_chmod_failure",
+    ),
+    "spec_nv_temp_write": covered(
+        "test_spec_nv_temp_write_999_boundary",
+        "test_spec_nv_temp_write_ftruncate_failure",
+        "test_spec_nv_temp_write_pwrite_failure",
+    ),
+    "spec_nv_mainloop": covered(
+        "test_spec_nv_mainloop_immediate_increase",
+        "test_spec_nv_mainloop_unchanged_speed_skip",
+        "test_spec_nv_mainloop_rampdown",
+        "test_spec_nv_mainloop_curve_indexing",
+        "test_spec_nv_mainloop_multi_fan",
+        "test_spec_nv_mainloop_max_temp_write",
+        "test_spec_nv_mainloop_immediate_quit",
+        "test_spec_nv_mainloop_fatal_paths",
+        "test_spec_signal_lock_integration",
+        "test_spec_e2e_temp_enabled",
+    ),
+    "spec_nv_puts_len": covered(
+        "test_spec_nv_puts_len_zero_length",
+        "test_spec_nv_puts_len_excl_collision",
+        "test_spec_nv_puts_len_write_and_close_failures",
+    ),
+    "spec_nv_mode_setup": covered(
+        "test_spec_nv_mode_setup_success_curves", "test_spec_nv_mode_setup_failure_paths"
+    ),
+    "spec_global_usage": covered("test_spec_main_cli_modes"),
+    "spec_main_nvspeed": covered("test_spec_main_cli_modes", "test_spec_e2e_temp_enabled"),
+    "spec_macro_table_len": covered("test_spec_print_table_exact_output"),
+    "spec_macro_FAN_CURVE_MEDIUM": covered("test_spec_find_curve_selections"),
+    "spec_macro_FAN_CURVE_HIGH": covered("test_spec_find_curve_selections"),
+    "spec_print_table_nvspeed_print": covered("test_spec_print_table_exact_output"),
+    "spec_find_curve_nvspeed_print": covered(
+        "test_spec_find_curve_selections", "test_spec_find_curve_error_paths"
+    ),
+    "spec_main_nvspeed_print": covered(
+        "test_spec_main_print_success", "test_spec_main_print_missing_curve"
+    ),
+    "spec_macro_DBG": covered("test_spec_macros_value_preserving"),
+    "spec_macro_ASSERT_FUNC": covered("test_spec_macros_value_preserving"),
+    "spec_macro_DIE": exempt("unused macro in current build; no runtime call site"),
+    "spec_macro_DIE_GRACEFUL": covered(
+        "test_spec_nv_init_failure_paths",
+        "test_spec_nv_temp_init_open_failure",
+        "test_spec_nv_temp_init_chmod_failure",
+        "test_spec_nv_mainloop_fatal_paths",
+    ),
+    "spec_macro_HAS_BUILTIN": exempt("preprocessor capability probe; compile-time only"),
+    "spec_macro_likely": covered("test_spec_macros_value_preserving"),
+    "spec_macro_unlikely": covered("test_spec_macros_value_preserving"),
+    "spec_macro_HAVE_NANOSLEEP": covered("test_spec_macros_value_preserving"),
+    "spec_macro_HAS_ATTRIBUTE": exempt("preprocessor capability probe; compile-time only"),
+    "spec_macro_LEN": covered("test_spec_macros_value_preserving"),
+    "spec_macro_S_LITERAL": covered(
+        "test_spec_nv_mode_setup_success_curves", "test_spec_nv_mode_setup_failure_paths"
+    ),
+    "spec_macro_S_LEN": covered("test_spec_macros_value_preserving"),
+    "spec_macro_ATTR_INLINE_": exempt("compile-time keyword selection; no runtime behavior"),
+    "spec_macro_ATTR_INLINE": exempt("compile-time keyword selection; no runtime behavior"),
+}
+
+
 def ninja_escape(value: str) -> str:
     if "\n" in value or "\r" in value:
         raise ValueError("newlines are not supported in build flags")
@@ -95,9 +224,38 @@ def compiler_tokens() -> list[str]:
     return tokens
 
 
-def build_flags() -> tuple[list[str], list[str], list[str]]:
+def profile() -> str:
+    value = os.environ.get(PROFILE_ENV, "release")
+    if value not in PROFILES:
+        raise ValueError(f"{PROFILE_ENV} must be one of {', '.join(sorted(PROFILES))}")
+    return value
+
+
+def ccache_launcher() -> list[str]:
+    if os.environ.get(CCACHE_ENV, "1") == "0":
+        return []
+    name = os.environ.get("CCACHE", "ccache")
+    path = shutil.which(name)
+    return [path] if path else []
+
+
+def c_string(value: str) -> str:
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def test_tmpdir() -> Path:
+    value = os.environ.get(TMPDIR_ENV)
+    path = Path(value) if value else Path(tempfile.gettempdir()) / f"nvspeed-tests-{os.getuid()}"
+    path.mkdir(parents=True, exist_ok=True)
+    return path.resolve()
+
+
+def build_flags(selected_profile: str) -> tuple[list[str], list[str], list[str]]:
     cflags = env_tokens("CFLAGS")
-    cflags.extend(BASE_CFLAGS)
+    if selected_profile == "release":
+        cflags.extend(BASE_CFLAGS)
+    else:
+        cflags.extend(flag for flag in BASE_CFLAGS if flag not in DEV_DROP_FLAGS)
     return cflags, env_tokens("CPPFLAGS"), env_tokens("LDFLAGS")
 
 
@@ -114,43 +272,60 @@ def ensure_config(root: Path) -> None:
 def write_ninja(
     root: Path,
     compiler: Sequence[str],
+    launcher: Sequence[str],
     cflags: Sequence[str],
     cppflags: Sequence[str],
     ldflags: Sequence[str],
+    tmpdir: Path,
 ) -> None:
+    test_flags = list(cflags) + [f"-DNVSPEED_TEST_TMPDIR={c_string(str(tmpdir))}"]
     lines = [
         "ninja_required_version = 1.11",
         f"cc = {ninja_value(compiler)}",
+        f"launcher = {ninja_value(launcher) + ' ' if launcher else ''}",
         f"cflags = {ninja_value(cflags)}",
+        f"linkflags = {ninja_value(cflags)}",
         f"cppflags = {ninja_value(cppflags)}",
         f"ldflags = {ninja_value(ldflags)}",
         "",
         "rule cc",
-        "  command = $cc -o $out $src $cflags $cppflags $ldflags",
+        "  command = $launcher$cc -c $src -o $out $cflags $cppflags",
         "  description = CC $out",
         "",
         "rule cctest",
-        "  command = $cc -I. -o $out $src $cflags $cppflags $ldflags",
+        "  command = $launcher$cc -I. -c $src -o $out $cflags $cppflags",
         "  description = CC $out",
+        "",
+        "rule link",
+        "  command = $cc -o $out $in $linkflags $cppflags $ldflags",
+        "  description = LINK $out",
         "",
         "rule clean",
         "  command = rm -f $files",
         "  description = CLEAN $out",
         "",
-        "build nvspeed: cc nvspeed.c | config.h macros.h",
+        "build nvspeed.o: cc nvspeed.c | config.h macros.h",
         "  src = nvspeed.c",
-        "build nvspeed-print: cc nvspeed-print.c | config.h macros.h nvspeed",
+        "build nvspeed: link nvspeed.o",
+        "build nvspeed-print.o: cc nvspeed-print.c | config.h macros.h",
         "  src = nvspeed-print.c",
+        "build nvspeed-print: link nvspeed-print.o | nvspeed",
     ]
+    objects = ["nvspeed.o", "nvspeed-print.o"]
     for name, source, extra in TEST_TARGETS:
+        flags = test_flags + list(extra)
+        obj = f"tests/{name}.o"
+        objects.append(obj)
         lines.extend(
             [
-                f"build {name}: cctest {source} | config.h macros.h tests/test.h tests/fake_nvml.h",
+                f"build {obj}: cctest {source} | config.h macros.h tests/test.h tests/fake_nvml.h",
                 f"  src = {source}",
-                f"  cflags = {ninja_value(list(cflags) + list(extra))}",
+                f"  cflags = {ninja_value(flags)}",
+                f"build {name}: link {obj}",
+                f"  linkflags = {ninja_value(flags)}",
             ]
         )
-    clean_files = " ".join(("nvspeed", "nvspeed-print") + TEST_BINARIES)
+    clean_files = " ".join(("nvspeed", "nvspeed-print") + TEST_BINARIES + tuple(objects))
     lines.extend(
         [
             "",
@@ -221,6 +396,20 @@ def run_tests(root: Path) -> int:
     return 0
 
 
+def cleanup_test_tmpdir(tmpdir: Path) -> None:
+    try:
+        os.chmod(tmpdir, 0o755)
+    except OSError:
+        pass
+    for name in TEST_TMP_DIRS:
+        shutil.rmtree(tmpdir / name, ignore_errors=True)
+    for name in TEST_TMP_FILES:
+        (tmpdir / name).unlink(missing_ok=True)
+    for pattern in TEST_TMP_PATTERNS:
+        for path in tmpdir.glob(pattern):
+            path.unlink(missing_ok=True)
+
+
 def spec_check(root: Path) -> int:
     problems: list[str] = []
     anchors: list[str] = []
@@ -258,13 +447,37 @@ def spec_check(root: Path) -> int:
         problems.append("tests without T_RUN: " + ", ".join(missing_runs))
     if missing_defs:
         problems.append("T_RUN calls without tests: " + ", ".join(missing_defs))
+    anchor_set = set(anchors)
+    expected_anchors = set(ANCHOR_COVERAGE)
+    unmapped = sorted(anchor_set - expected_anchors)
+    stale = sorted(expected_anchors - anchor_set)
+    if unmapped:
+        problems.append("anchors without coverage mapping: " + ", ".join(unmapped))
+    if stale:
+        problems.append("coverage mappings without anchors: " + ", ".join(stale))
+    mapped = 0
+    exempted = 0
+    for anchor in sorted(anchor_set & expected_anchors):
+        coverage = ANCHOR_COVERAGE[anchor]
+        if bool(coverage.tests) == bool(coverage.exemption):
+            problems.append(f"{anchor}: expected exactly one of tests or exemption")
+            continue
+        if coverage.exemption:
+            exempted += 1
+            continue
+        mapped += 1
+        for test in coverage.tests:
+            if test not in test_defs:
+                problems.append(f"{anchor}: mapped test not defined: {test}")
+            if test not in test_runs:
+                problems.append(f"{anchor}: mapped test not run: {test}")
     if problems:
         for problem in problems:
             print(problem, file=sys.stderr)
         return 1
     print(
-        f"spec-check: {len(anchors)} anchors, {len(test_defs)} test functions, "
-        f"{len(test_runs)} T_RUN calls: PASS"
+        f"spec-check: {len(anchors)} anchors ({mapped} mapped, {exempted} exempt), "
+        f"{len(test_defs)} test functions, {len(test_runs)} T_RUN calls: PASS"
     )
     return 0
 
@@ -339,15 +552,25 @@ def main(argv: Sequence[str]) -> int:
             return 1
         if command not in {"clean", "distclean"}:
             ensure_config(root)
-        cflags, cppflags, ldflags = build_flags()
-        write_ninja(root, compiler_tokens(), cflags, cppflags, ldflags)
+        selected_profile = profile()
+        cflags, cppflags, ldflags = build_flags(selected_profile)
+        tmp_root = test_tmpdir()
+        write_ninja(
+            root,
+            compiler_tokens(),
+            ccache_launcher(),
+            cflags,
+            cppflags,
+            ldflags,
+            tmp_root,
+        )
         if command == "build":
             return run_ninja(root, ninja, "build")
         if command == "test":
             code = run_ninja(root, ninja, "test-binaries")
-            if code != 0:
-                return code
-            return run_tests(root)
+            result = code if code != 0 else run_tests(root)
+            cleanup_test_tmpdir(tmp_root)
+            return result
         if command == "all":
             return run_ninja(root, ninja, "all")
         if command == "clean":

@@ -13,10 +13,10 @@
 #include "macros.h"
 
 #undef NVSPEED_PATH
-#define NVSPEED_PATH "/tmp/opencode/nvspeed-print-it"
+#define NVSPEED_PATH NVSPEED_TEST_TMPDIR "/nvspeed-print-it"
 
-#define PRINT_TEST_ERR "/tmp/opencode/nvspeed-print-stderr.log"
-#define PRINT_TEST_OUT "/tmp/opencode/nvspeed-print-stdout.log"
+#define PRINT_TEST_ERR NVSPEED_TEST_TMPDIR "/nvspeed-print-stderr.log"
+#define PRINT_TEST_OUT NVSPEED_TEST_TMPDIR "/nvspeed-print-stdout.log"
 
 static ssize_t (*const sys_read_fn)(int, void *, size_t) = read;
 static int (*const sys_close_fn)(int) = close;
@@ -57,14 +57,20 @@ static const char test_footer[] =
     "     0    5    10   15   20   25   30   35   40   45   50   55   60   65   70   75   80   85   90   95   100  \n";
 
 static void
-test_reset_print(void)
+test_cleanup_print(void)
 {
 	unlink(NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
 	rmdir(NVSPEED_PATH);
-	mkdir("/tmp/opencode", 0755);
-	mkdir(NVSPEED_PATH, 0755);
 	unlink(PRINT_TEST_ERR);
 	unlink(PRINT_TEST_OUT);
+}
+
+static void
+test_reset_print(void)
+{
+	test_cleanup_print();
+	mkdir(NVSPEED_TEST_TMPDIR, 0755);
+	mkdir(NVSPEED_PATH, 0755);
 	test_read_fail = 0;
 	test_close_fail = 0;
 	errno = 0;
@@ -383,6 +389,7 @@ main(void)
 	T_RUN(test_spec_find_curve_error_paths);
 	T_RUN(test_spec_main_print_success);
 	T_RUN(test_spec_main_print_missing_curve);
+	test_cleanup_print();
 	puts("nvspeed-print tests: PASS");
 	return 0;
 }

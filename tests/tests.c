@@ -16,7 +16,7 @@
 #undef NVML_HEADER
 #define NVML_HEADER "tests/fake_nvml.h"
 #undef NVSPEED_PATH
-#define NVSPEED_PATH "/tmp/opencode/nvspeed-it"
+#define NVSPEED_PATH NVSPEED_TEST_TMPDIR "/nvspeed-it"
 
 static int (*const sys_chmod_fn)(const char *, mode_t) = chmod;
 static int (*const sys_ftruncate_fn)(int, off_t) = ftruncate;
@@ -113,9 +113,9 @@ test_close(int fd)
 #undef ftruncate
 #undef chmod
 
-#define TEST_ERR "/tmp/opencode/nvspeed-stderr.log"
-#define TEST_EVIDENCE "/tmp/opencode/nvspeed-evidence"
-#define TEST_CLI_STDOUT "/tmp/opencode/nvspeed-cli-stdout"
+#define TEST_ERR NVSPEED_TEST_TMPDIR "/nvspeed-stderr.log"
+#define TEST_EVIDENCE NVSPEED_TEST_TMPDIR "/nvspeed-evidence"
+#define TEST_CLI_STDOUT NVSPEED_TEST_TMPDIR "/nvspeed-cli-stdout"
 
 static struct sigaction saved_term;
 static struct sigaction saved_int;
@@ -124,6 +124,22 @@ static unsigned int test_temp_reads;
 static unsigned int test_stop_at;
 
 static const unsigned char test_low_curve[120] = {0};
+
+static void
+test_cleanup_paths(void)
+{
+	(void)sys_chmod_real_fn(NVSPEED_TEST_TMPDIR, 0755);
+	unlink(TEST_ERR);
+	unlink(TEST_EVIDENCE);
+	unlink(TEST_CLI_STDOUT);
+	unlink(NVSPEED_PATH "/stderr.log");
+	unlink(NVSPEED_PATH "/evidence");
+	unlink(NVSPEED_PATH "/cli-stdout");
+	unlink(NVSPEED_PATH "/" NVSPEED_FILE_TEMP);
+	unlink(NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
+	unlink(NVSPEED_PATH "/" NVSPEED_FILE_LOCK);
+	rmdir(NVSPEED_PATH);
+}
 
 static void
 test_stop_after_reads(void)
@@ -136,13 +152,8 @@ static void
 test_reset_all(void)
 {
 	nv_mode_cleanup();
-	unlink(TEST_ERR);
-	unlink(TEST_EVIDENCE);
-	unlink(TEST_CLI_STDOUT);
-	unlink(NVSPEED_PATH "/stderr.log");
-	unlink(NVSPEED_PATH "/evidence");
-	unlink(NVSPEED_PATH "/cli-stdout");
-	mkdir("/tmp/opencode", 0755);
+	test_cleanup_paths();
+	mkdir(NVSPEED_TEST_TMPDIR, 0755);
 	mkdir(NVSPEED_PATH, 0755);
 	nvml_fake_reset();
 	test_chmod_fail = 0;
@@ -717,7 +728,7 @@ test_spec_nv_temp_init_chmod_failure(void)
 static int
 test_spec_nv_temp_write_999_boundary(void)
 {
-	char path[] = "/tmp/opencode/nvspeed-write-XXXXXX";
+	char path[] = NVSPEED_TEST_TMPDIR "/nvspeed-write-XXXXXX";
 	unsigned int old_len = 0;
 	char out[16] = {0};
 	int fd = mkstemp(path);
@@ -734,7 +745,7 @@ test_spec_nv_temp_write_999_boundary(void)
 static int
 test_spec_nv_temp_write_ftruncate_failure(void)
 {
-	char path[] = "/tmp/opencode/nvspeed-ftrunc-XXXXXX";
+	char path[] = NVSPEED_TEST_TMPDIR "/nvspeed-ftrunc-XXXXXX";
 	unsigned int old_len = 0;
 	char out[16] = {0};
 	int fd = mkstemp(path);
@@ -753,7 +764,7 @@ test_spec_nv_temp_write_ftruncate_failure(void)
 static int
 test_spec_nv_temp_write_pwrite_failure(void)
 {
-	char path[] = "/tmp/opencode/nvspeed-pwrite-XXXXXX";
+	char path[] = NVSPEED_TEST_TMPDIR "/nvspeed-pwrite-XXXXXX";
 	pid_t pid;
 	int fd = mkstemp(path);
 	T_ASSERT(fd >= 0);
@@ -781,7 +792,7 @@ test_spec_nv_temp_write_pwrite_failure(void)
 static int
 test_spec_nv_puts_len_zero_length(void)
 {
-	char path[] = "/tmp/opencode/nvspeed-puts0-XXXXXX";
+	char path[] = NVSPEED_TEST_TMPDIR "/nvspeed-puts0-XXXXXX";
 	int fd = mkstemp(path);
 	struct stat st;
 	T_ASSERT(fd >= 0);
@@ -797,7 +808,7 @@ test_spec_nv_puts_len_zero_length(void)
 static int
 test_spec_nv_puts_len_excl_collision(void)
 {
-	char path[] = "/tmp/opencode/nvspeed-puts1-XXXXXX";
+	char path[] = NVSPEED_TEST_TMPDIR "/nvspeed-puts1-XXXXXX";
 	int fd = mkstemp(path);
 	char out[8] = {0};
 	T_ASSERT(fd >= 0);
@@ -814,7 +825,7 @@ test_spec_nv_puts_len_excl_collision(void)
 static int
 test_spec_nv_puts_len_write_and_close_failures(void)
 {
-	char path[] = "/tmp/opencode/nvspeed-puts2-XXXXXX";
+	char path[] = NVSPEED_TEST_TMPDIR "/nvspeed-puts2-XXXXXX";
 	char out[8] = {0};
 	int fd = mkstemp(path);
 	T_ASSERT(fd >= 0);
@@ -891,7 +902,7 @@ test_mode_setup_failure_case(int which)
 				close(fd);
 		} else if (which == 1) {
 			nv_mode_cleanup();
-			if (sys_chmod_real_fn("/tmp/opencode", 0555) != 0)
+			if (sys_chmod_real_fn(NVSPEED_TEST_TMPDIR, 0555) != 0)
 				_exit(79);
 		} else if (which == 2) {
 			test_write_fail = 1;
@@ -917,7 +928,7 @@ test_spec_nv_mode_setup_failure_paths(void)
 		test_reset_all();
 		result = test_mode_setup_failure_case(which);
 		if (which == 1) {
-			T_ASSERT_EQ(sys_chmod_real_fn("/tmp/opencode", 0755), 0);
+			T_ASSERT_EQ(sys_chmod_real_fn(NVSPEED_TEST_TMPDIR, 0755), 0);
 			mkdir(NVSPEED_PATH, 0755);
 		}
 		if (result != 0)
@@ -1162,11 +1173,11 @@ int
 main(void)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
-	(void)sys_chmod_real_fn("/tmp/opencode", 0755);
+	(void)sys_chmod_real_fn(NVSPEED_TEST_TMPDIR, 0755);
 	sigaction(SIGTERM, NULL, &saved_term);
 	sigaction(SIGINT, NULL, &saved_int);
 	sigaction(SIGHUP, NULL, &saved_hup);
-	mkdir("/tmp/opencode", 0755);
+	mkdir(NVSPEED_TEST_TMPDIR, 0755);
 	T_RUN(test_spec_c_utoa_lt3_p_boundaries);
 	T_RUN(test_spec_nv_step_all_paths);
 	T_RUN(test_spec_macros_value_preserving);
@@ -1203,6 +1214,7 @@ main(void)
 	sigaction(SIGTERM, &saved_term, NULL);
 	sigaction(SIGINT, &saved_int, NULL);
 	sigaction(SIGHUP, &saved_hup, NULL);
+	test_cleanup_paths();
 	puts("nvspeed tests: PASS");
 	return 0;
 }

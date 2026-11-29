@@ -5,6 +5,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifndef NVSPEED_TEST_TMPDIR
+# ifdef P_tmpdir
+#  define NVSPEED_TEST_TMPDIR P_tmpdir "/nvspeed-tests"
+# else
+#  define NVSPEED_TEST_TMPDIR "nvspeed-tests"
+# endif
+#endif
+
 #define T_ASSERT(cond) do { if (!(cond)) { fprintf(stderr, "FAIL: %s:%d: %s\n", __FILE__, __LINE__, #cond); return 1; } } while (0)
 #define T_ASSERT_EQ(actual, expected) do { long long _a = (long long)(actual); long long _e = (long long)(expected); if (_a != _e) { fprintf(stderr, "FAIL: %s:%d: %s == %s (%lld != %lld)\n", __FILE__, __LINE__, #actual, #expected, _a, _e); return 1; } } while (0)
 #define T_ASSERT_STR(actual, expected) do { const char *_a = (const char *)(actual); const char *_e = (const char *)(expected); if (strcmp(_a, _e) != 0) { fprintf(stderr, "FAIL: %s:%d: %s != %s\n", __FILE__, __LINE__, #actual, #expected); return 1; } } while (0)
