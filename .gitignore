@@ -1,4 +1,6 @@
 nvspeed
 nvspeed-print
 config.h
-test
+test/bin/
+test/build/
+test/gen/

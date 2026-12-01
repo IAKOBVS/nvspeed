@@ -13,7 +13,6 @@ from pathlib import Path
 from typing import Final, Sequence, cast
 
 USAGE: Final[str] = "usage: python3 build.py {build|test|all|clean|distclean|config|install|uninstall|spec-check|help}"
-TEST_BINARIES: Final[tuple[str, ...]] = ("test", "test_print", "test_notemp")
 TEST_TMP_DIRS: Final[tuple[str, ...]] = ("nvspeed-it", "nvspeed-print-it", "nvspeed-notemp")
 TEST_TMP_FILES: Final[tuple[str, ...]] = (
     "nvspeed-stderr.log",
@@ -30,10 +29,25 @@ TEST_TMP_PATTERNS: Final[tuple[str, ...]] = (
     "nvspeed-puts1-*",
     "nvspeed-puts2-*",
 )
-TEST_TARGETS: Final[tuple[tuple[str, str, tuple[str, ...]], ...]] = (
-    ("test", "tests/tests.c", ()),
-    ("test_print", "tests/test_print.c", ("-Wno-analyzer-fd-leak",)),
-    ("test_notemp", "tests/test_notemp.c", ("-Wno-unused-function", "-Wno-unused-variable")),
+GROUP_EXTRA_FLAGS: Final[dict[tuple[str, ...], tuple[str, ...]]] = {
+    ("unit", "nvspeed-print"): ("-Wno-analyzer-fd-leak",),
+    ("integration", "nvspeed-print"): ("-Wno-analyzer-fd-leak",),
+    ("integration", "nvspeed-notemp"): (
+        "-Wno-unused-function",
+        "-Wno-unused-variable",
+        "-Wno-analyzer-fd-leak",
+    ),
+}
+TEST_HEADERS: Final[tuple[str, ...]] = (
+    "config.h",
+    "macros.h",
+    "nvspeed.c",
+    "nvspeed-print.c",
+    "test/include/test.h",
+    "test/include/fake_nvml.h",
+    "test/include/nvspeed_fixture.h",
+    "test/include/nvspeed_print_fixture.h",
+    "test/include/nvspeed_notemp_fixture.h",
 )
 BASE_CFLAGS: Final[tuple[str, ...]] = (
     "-L/opt/cuda/lib64",
@@ -77,6 +91,9 @@ DOCBLOCK_PATTERN: Final[re.Pattern[str]] = re.compile(r"/\*\*(.*?)\*/", re.S)
 TEST_DEF_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?m)^(test_spec_[A-Za-z0-9_]+)\s*\(\s*void\s*\)\s*\{"
 )
+STATIC_TEST_DEF_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?m)^static\s+int\s*\n(test_spec_[A-Za-z0-9_]+)\s*\("
+)
 TEST_RUN_PATTERN: Final[re.Pattern[str]] = re.compile(r"T_RUN\((test_spec_[A-Za-z0-9_]+)\)")
 HELP_COMMANDS: Final[frozenset[str]] = frozenset({"-h", "--help", "help"})
 NINJA_COMMANDS: Final[frozenset[str]] = frozenset(
@@ -108,6 +125,107 @@ def covered(*tests: str) -> AnchorCoverage:
 
 def exempt(reason: str) -> AnchorCoverage:
     return AnchorCoverage((), reason)
+
+
+@dataclass(frozen=True)
+class TestCase:
+    source: Path
+    function: str
+
+
+@dataclass(frozen=True)
+class TestGroup:
+    key: tuple[str, ...]
+    cases: tuple[TestCase, ...]
+
+    @property
+    def slug(self) -> str:
+        return "-".join(self.key)
+
+    @property
+    def runner(self) -> Path:
+        return Path("test/gen") / self.slug / "runner.c"
+
+    @property
+    def binary(self) -> Path:
+        return Path("test/bin") / self.slug
+
+    @property
+    def object_dir(self) -> Path:
+        return Path("test/build") / self.slug
+
+
+def discover_test_groups(root: Path) -> tuple[TestGroup, ...]:
+    test_root = root / "test"
+    grouped: dict[tuple[str, ...], list[TestCase]] = {}
+    for kind in ("unit", "integration"):
+        base = test_root / kind
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*.c")):
+            rel = path.relative_to(test_root)
+            parts = rel.parts
+            if len(parts) < 4 or parts[0] != kind or "." in parts[-2]:
+                raise ValueError(f"invalid test path: {rel}")
+            text = path.read_text(encoding="utf-8")
+            definitions = TEST_DEF_PATTERN.findall(text)
+            expected_function = f"test_spec_{path.stem}"
+            if len(definitions) != 1 or definitions[0] != expected_function:
+                raise ValueError(f"expected one matching test_spec function: {rel}")
+            if STATIC_TEST_DEF_PATTERN.search(text):
+                raise ValueError(f"test function must not be static: {rel}")
+            key = parts[:-2]
+            grouped.setdefault(key, []).append(
+                TestCase(path.relative_to(root), definitions[0])
+            )
+    groups = [
+        TestGroup(key, tuple(sorted(cases, key=lambda case: case.function)))
+        for key, cases in grouped.items()
+    ]
+    return tuple(sorted(groups, key=lambda group: group.slug))
+
+
+def write_generated_runners(
+    root: Path, groups: Sequence[TestGroup] | None = None
+) -> None:
+    selected = discover_test_groups(root) if groups is None else groups
+    for group in selected:
+        lines = ['#include "test.h"', "", "#include <signal.h>", ""]
+        for case in group.cases:
+            lines.append(f"int {case.function}(void);")
+        lines.extend(
+            [
+                "",
+                "int",
+                "main(void)",
+                "{",
+                "\tstruct sigaction saved_term;",
+                "\tstruct sigaction saved_int;",
+                "\tstruct sigaction saved_hup;",
+                "",
+                "\tsetvbuf(stdout, NULL, _IONBF, 0);",
+                "\t(void)sigaction(SIGTERM, NULL, &saved_term);",
+                "\t(void)sigaction(SIGINT, NULL, &saved_int);",
+                "\t(void)sigaction(SIGHUP, NULL, &saved_hup);",
+            ]
+        )
+        for case in group.cases:
+            lines.append(f"\tT_RUN({case.function});")
+        lines.extend(
+            [
+                "\t(void)sigaction(SIGTERM, &saved_term, NULL);",
+                "\t(void)sigaction(SIGINT, &saved_int, NULL);",
+                "\t(void)sigaction(SIGHUP, &saved_hup, NULL);",
+                f'\tputs("{group.slug} tests: PASS");',
+                "\treturn 0;",
+                "}",
+            ]
+        )
+        runner = root / group.runner
+        runner.parent.mkdir(parents=True, exist_ok=True)
+        content = "\n".join(lines) + "\n"
+        if not runner.exists() or runner.read_text(encoding="utf-8") != content:
+            runner.write_text(content, encoding="utf-8")
 
 
 ANCHOR_COVERAGE: Final[dict[str, AnchorCoverage]] = {
@@ -278,7 +396,14 @@ def write_ninja(
     ldflags: Sequence[str],
     tmpdir: Path,
 ) -> None:
-    test_flags = list(cflags) + [f"-DNVSPEED_TEST_TMPDIR={c_string(str(tmpdir))}"]
+    groups = discover_test_groups(root)
+    write_generated_runners(root, groups)
+    test_flags = list(cflags) + [
+        f"-DNVSPEED_TEST_TMPDIR={c_string(str(tmpdir))}",
+        "-Wno-analyzer-fd-leak",
+        "-Wno-analyzer-malloc-leak",
+    ]
+    test_deps = " ".join(TEST_HEADERS)
     lines = [
         "ninja_required_version = 1.11",
         f"cc = {ninja_value(compiler)}",
@@ -293,7 +418,7 @@ def write_ninja(
         "  description = CC $out",
         "",
         "rule cctest",
-        "  command = $launcher$cc -I. -c $src -o $out $cflags $cppflags",
+        "  command = $launcher$cc -I. -I test/include -c $src -o $out $cflags $cppflags",
         "  description = CC $out",
         "",
         "rule link",
@@ -312,26 +437,44 @@ def write_ninja(
         "build nvspeed-print: link nvspeed-print.o | nvspeed",
     ]
     objects = ["nvspeed.o", "nvspeed-print.o"]
-    for name, source, extra in TEST_TARGETS:
-        flags = test_flags + list(extra)
-        obj = f"tests/{name}.o"
-        objects.append(obj)
+    test_objects: list[str] = []
+    group_binaries: list[str] = []
+    for group in groups:
+        flags = list(test_flags) + list(GROUP_EXTRA_FLAGS.get(group.key, ()))
+        group_objects: list[str] = []
+        for case in group.cases:
+            obj = group.object_dir / f"{case.source.stem}.o"
+            group_objects.append(str(obj))
+            test_objects.append(str(obj))
+            lines.extend(
+                [
+                    f"build {obj}: cctest {case.source} | {test_deps}",
+                    f"  src = {case.source}",
+                    f"  cflags = {ninja_value(flags)}",
+                ]
+            )
+        runner_obj = group.object_dir / "runner.o"
+        group_objects.append(str(runner_obj))
+        test_objects.append(str(runner_obj))
         lines.extend(
             [
-                f"build {obj}: cctest {source} | config.h macros.h tests/test.h tests/fake_nvml.h",
-                f"  src = {source}",
+                f"build {runner_obj}: cctest {group.runner} | test/include/test.h",
+                f"  src = {group.runner}",
                 f"  cflags = {ninja_value(flags)}",
-                f"build {name}: link {obj}",
+                f"build {group.binary}: link {' '.join(group_objects)}",
                 f"  linkflags = {ninja_value(flags)}",
             ]
         )
-    clean_files = " ".join(("nvspeed", "nvspeed-print") + TEST_BINARIES + tuple(objects))
+        group_binaries.append(str(group.binary))
+    clean_files = " ".join(
+        ("nvspeed", "nvspeed-print") + tuple(objects) + tuple(test_objects) + tuple(group_binaries)
+    )
     lines.extend(
         [
             "",
             "build build: phony nvspeed nvspeed-print",
-            "build test-binaries: phony test test_print test_notemp",
-            "build all: phony nvspeed nvspeed-print test test_print test_notemp",
+            "build test-binaries: phony " + " ".join(group_binaries),
+            "build all: phony nvspeed nvspeed-print " + " ".join(group_binaries),
             "",
             "build clean: clean",
             f"  files = {clean_files}",
@@ -378,18 +521,20 @@ def run_binary(root: Path, name: str) -> tuple[int, int, int]:
 
 
 def run_tests(root: Path) -> int:
+    groups = discover_test_groups(root)
     total_ok = 0
     total_pass = 0
-    for name in TEST_BINARIES:
-        print(f"=== {name} ===", flush=True)
-        code, ok_lines, pass_lines = run_binary(root, name)
+    for group in groups:
+        binary = str(group.binary)
+        print(f"=== {binary} ===", flush=True)
+        code, ok_lines, pass_lines = run_binary(root, binary)
         total_ok += ok_lines
         total_pass += pass_lines
         if code != 0:
-            print(f"build.py: {name} failed with exit code {code}", file=sys.stderr)
+            print(f"build.py: {binary} failed with exit code {code}", file=sys.stderr)
             return code
     print(
-        f"test summary: {len(TEST_BINARIES)} binaries, {total_ok} ok lines, "
+        f"test summary: {len(groups)} binaries, {total_ok} ok lines, "
         f"{total_pass} PASS lines",
         flush=True,
     )
@@ -411,6 +556,8 @@ def cleanup_test_tmpdir(tmpdir: Path) -> None:
 
 
 def spec_check(root: Path) -> int:
+    groups = discover_test_groups(root)
+    write_generated_runners(root, groups)
     problems: list[str] = []
     anchors: list[str] = []
     for name in SPEC_FILES:
@@ -431,16 +578,24 @@ def spec_check(root: Path) -> int:
     )
     if duplicates:
         problems.append("duplicate anchors: " + ", ".join(duplicates))
-    test_defs: set[str] = set()
+    legacy_sources = sorted((root / "tests").glob("*.c"))
+    if legacy_sources:
+        problems.append(
+            "legacy test sources present: "
+            + ", ".join(str(path.relative_to(root)) for path in legacy_sources)
+        )
+    test_defs = {case.function for group in groups for case in group.cases}
     test_runs: set[str] = set()
-    for path in sorted((root / "tests").glob("*.c")):
-        text = path.read_text(encoding="utf-8")
-        test_defs.update(
-            cast(str, match.group(1)) for match in TEST_DEF_PATTERN.finditer(text)
-        )
-        test_runs.update(
-            cast(str, match.group(1)) for match in TEST_RUN_PATTERN.finditer(text)
-        )
+    for group in groups:
+        runner_text = (root / group.runner).read_text(encoding="utf-8")
+        runs = [
+            cast(str, match.group(1))
+            for match in TEST_RUN_PATTERN.finditer(runner_text)
+        ]
+        expected = [case.function for case in group.cases]
+        if sorted(runs) != sorted(expected) or len(runs) != len(expected):
+            problems.append(f"{group.runner}: runner calls do not match cases")
+        test_runs.update(runs)
     missing_runs = sorted(test_defs - test_runs)
     missing_defs = sorted(test_runs - test_defs)
     if missing_runs:
