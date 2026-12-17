@@ -4,8 +4,8 @@
 int
 test_spec_signal_lock_integration(void)
 {
-	int signals[2] = {SIGTERM, SIGINT};
-	for (int i = 0; i < 2; ++i) {
+	int signals[3] = {SIGTERM, SIGINT, SIGHUP};
+	for (int i = 0; i < 3; ++i) {
 		pid_t pid;
 		char path[256];
 		char *evidence;

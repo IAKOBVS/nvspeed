@@ -11,6 +11,14 @@ test_spec_nv_cleanup_side_effects(void)
 	test_setup_devices(2, last, fans);
 	nv_inited = 1;
 	test_write_file(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, "55000\n");
+#if NVSPEED_TEMP_BFS
+	{
+		bfs_writer_ty writer;
+		T_ASSERT_EQ(bfs_writer_open(&writer, NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS), 0);
+		T_ASSERT_EQ(bfs_write(&writer, 55), 0);
+		bfs_writer_close(&writer);
+	}
+#endif
 	test_write_file(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, "medium\n");
 	test_write_file(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, "");
 	nv_cleanup();
@@ -23,11 +31,11 @@ test_spec_nv_cleanup_side_effects(void)
 	}
 	T_ASSERT_EQ(nvml_fake.shutdown_calls, 1);
 	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, F_OK) != 0);
+	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS, F_OK) != 0);
 	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, F_OK) != 0);
 	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK) != 0);
 	T_ASSERT(access(NVSPEED_PATH, F_OK) != 0);
-	T_ASSERT(nv != NULL);
-	nv = NULL;
+	T_ASSERT(nv == NULL);
 	nv_inited = 0;
 	return 0;
 }

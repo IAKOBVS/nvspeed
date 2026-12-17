@@ -4,7 +4,7 @@
 int
 test_spec_nv_init_failure_paths(void)
 {
-	for (int which = 0; which < 7; ++which) {
+	for (int which = 0; which < 8; ++which) {
 		test_reset_all();
 		if (test_init_failure_case(which) != 0)
 			return 1;

@@ -4,16 +4,17 @@
 int
 test_spec_main_cli_modes(void)
 {
-	const char *args[5][3] = {
+	const char *args[6][3] = {
 		{"nvspeed", "--medium", NULL},
 		{"nvspeed", "--high", NULL},
 		{"nvspeed", NULL, NULL},
 		{"nvspeed", "--medium", "--high"},
-		{"nvspeed", "--help", NULL}
+		{"nvspeed", "--help", NULL},
+		{"nvspeed", "--high", "extra"}
 	};
-	for (int c = 0; c < 5; ++c) {
-		int argc = (c == 2) ? 1 : (c == 3 ? 3 : 2);
-		int expected_status = (c == 4) ? EXIT_FAILURE : EXIT_SUCCESS;
+	for (int c = 0; c < 6; ++c) {
+		int argc = (c == 2) ? 1 : (c == 3 || c == 5 ? 3 : 2);
+		int expect_failure = (c == 3 || c == 4 || c == 5);
 		const char *expected_stdout = "";
 		char *out;
 		char *evidence;
@@ -50,13 +51,14 @@ test_spec_main_cli_modes(void)
 		{
 			char cli_label[32];
 			snprintf(cli_label, sizeof cli_label, "main CLI case %d", c);
-			if (test_expect_child(cli_label, pid, expected_status,
-		                      c == 4 ? "Usage: nvspeed" : NULL) != 0)
+			if (test_expect_child(cli_label, pid,
+			                      expect_failure ? EXIT_FAILURE : EXIT_SUCCESS,
+			                      expect_failure ? "Usage: nvspeed" : NULL) != 0)
 				return 1;
 		}
 		out = test_read_file(TEST_CLI_STDOUT, NULL);
 		T_ASSERT(out != NULL);
-		if (c == 4) {
+		if (expect_failure) {
 			T_ASSERT_EQ(out[0], '\0');
 			T_ASSERT(access(TEST_EVIDENCE, F_OK) != 0);
 		} else {

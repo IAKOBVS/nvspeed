@@ -59,6 +59,10 @@ struct nvml_fake_state {
 	int fail_temp_v;
 	int fail_set_speed;
 	int fail_set_policy;
+	unsigned int fail_handle_after;
+	unsigned int fail_temp_after;
+	unsigned int fail_temp_v_after;
+	unsigned int fail_set_speed_after;
 	unsigned int init_calls;
 	unsigned int shutdown_calls;
 	unsigned int count_calls;
@@ -131,7 +135,9 @@ static NVML_FAKE_UNUSED nvmlReturn_t
 nvmlDeviceGetHandleByIndex(unsigned int index, nvmlDevice_t *device)
 {
 	++nvml_fake.handle_calls;
-	if (nvml_fake.fail_handle || index >= NVML_FAKE_MAX_DEVICES)
+	if (nvml_fake.fail_handle ||
+	    (nvml_fake.fail_handle_after && nvml_fake.handle_calls > nvml_fake.fail_handle_after) ||
+	    index >= NVML_FAKE_MAX_DEVICES)
 		return NVML_ERROR_UNKNOWN;
 	*device = nvml_fake_handle(index);
 	return NVML_SUCCESS;
@@ -179,7 +185,10 @@ nvmlDeviceGetTemperature(nvmlDevice_t device, nvmlTemperatureSensors_t sensor, u
 	*temp = nvml_fake.last_temp_value;
 	if (nvml_fake.temp_hook)
 		nvml_fake.temp_hook();
-	return nvml_fake.fail_temp ? NVML_ERROR_UNKNOWN : NVML_SUCCESS;
+	return (nvml_fake.fail_temp ||
+	        (nvml_fake.fail_temp_after && nvml_fake.get_temp_calls > nvml_fake.fail_temp_after))
+	           ? NVML_ERROR_UNKNOWN
+	           : NVML_SUCCESS;
 }
 
 static NVML_FAKE_UNUSED nvmlReturn_t
@@ -193,13 +202,17 @@ nvmlDeviceGetTemperatureV(nvmlDevice_t device, nvmlTemperature_t *temp)
 	temp->temperature = (int)nvml_fake.last_temp_value;
 	if (nvml_fake.temp_hook)
 		nvml_fake.temp_hook();
-	return nvml_fake.fail_temp_v ? NVML_ERROR_UNKNOWN : NVML_SUCCESS;
+	return (nvml_fake.fail_temp_v ||
+	        (nvml_fake.fail_temp_v_after && nvml_fake.get_temp_v_calls > nvml_fake.fail_temp_v_after))
+	           ? NVML_ERROR_UNKNOWN
+	           : NVML_SUCCESS;
 }
 
 static NVML_FAKE_UNUSED nvmlReturn_t
 nvmlDeviceSetFanSpeed_v2(nvmlDevice_t device, unsigned int fan, unsigned int speed)
 {
-	if (nvml_fake.fail_set_speed)
+	if (nvml_fake.fail_set_speed ||
+	    (nvml_fake.fail_set_speed_after && nvml_fake.set_speed_calls >= nvml_fake.fail_set_speed_after))
 		return NVML_ERROR_UNKNOWN;
 	if (nvml_fake.set_speed_calls < NVML_FAKE_MAX_CALLS) {
 		struct nvml_fake_call *call = &nvml_fake.speed_calls[nvml_fake.set_speed_calls];

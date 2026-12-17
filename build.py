@@ -41,6 +41,7 @@ GROUP_EXTRA_FLAGS: Final[dict[tuple[str, ...], tuple[str, ...]]] = {
 TEST_HEADERS: Final[tuple[str, ...]] = (
     "config.h",
     "macros.h",
+    "../binaryfs/binaryfs.h",
     "nvspeed.c",
     "nvspeed-print.c",
     "test/include/test.h",
@@ -255,16 +256,32 @@ ANCHOR_COVERAGE: Final[dict[str, AnchorCoverage]] = {
     "spec_nv_mode_cleanup": covered(
         "test_spec_nv_cleanup_side_effects", "test_spec_nv_cleanup_noinit"
     ),
-    "spec_nv_cleanup": covered("test_spec_nv_cleanup_side_effects", "test_spec_nv_cleanup_noinit"),
-    "spec_nv_exit": covered("test_spec_nv_exit_status_and_diagnostics"),
+    "spec_nv_cleanup": covered(
+        "test_spec_nv_cleanup_side_effects",
+        "test_spec_nv_cleanup_noinit",
+        "test_spec_nv_cleanup_policy_restore_failure",
+        "test_spec_nv_cleanup_null_devices",
+    ),
+    "spec_nv_exit": covered(
+        "test_spec_nv_exit_status_and_diagnostics", "test_spec_nv_exit_errno_diagnostics"
+    ),
     "spec_nv_sig_handler": covered(
         "test_spec_signal_lock_integration", "test_spec_main_cli_modes"
     ),
     "spec_nv_sig_setup": covered("test_spec_nv_sig_setup_installs_handlers"),
-    "spec_nv_init": covered("test_spec_nv_init_success", "test_spec_nv_init_failure_paths"),
+    "spec_nv_init": covered(
+        "test_spec_nv_init_success",
+        "test_spec_nv_init_failure_paths",
+        "test_spec_nv_init_zero_devices",
+    ),
     "spec_nv_step": covered("test_spec_nv_step_all_paths"),
+    "spec_global_global_bfs_temp": exempt("binaryfs writer handle; covered by mainloop temp tests"),
     "spec_global_global_fd_temp": exempt("file-descriptor global; covered by temp init/write tests"),
     "spec_global_global_temp_old_sz": exempt("length global; covered by temp write tests"),
+    "spec_nv_temp_bfs_write": covered(
+        "test_spec_nv_mainloop_max_temp_write",
+        "test_spec_nv_mainloop_max_temp_decrease",
+    ),
     "spec_c_utoa_lt3_p": covered("test_spec_c_utoa_lt3_p_boundaries"),
     "spec_nv_temp_init": covered(
         "test_spec_nv_temp_init_success",
@@ -275,6 +292,7 @@ ANCHOR_COVERAGE: Final[dict[str, AnchorCoverage]] = {
         "test_spec_nv_temp_write_999_boundary",
         "test_spec_nv_temp_write_ftruncate_failure",
         "test_spec_nv_temp_write_pwrite_failure",
+        "test_spec_nv_temp_write_length_boundaries",
     ),
     "spec_nv_mainloop": covered(
         "test_spec_nv_mainloop_immediate_increase",
@@ -285,6 +303,14 @@ ANCHOR_COVERAGE: Final[dict[str, AnchorCoverage]] = {
         "test_spec_nv_mainloop_max_temp_write",
         "test_spec_nv_mainloop_immediate_quit",
         "test_spec_nv_mainloop_fatal_paths",
+        "test_spec_nv_mainloop_multidev_temp_failure",
+        "test_spec_nv_mainloop_set_speed_partial_failure",
+        "test_spec_nv_mainloop_per_device_skip",
+        "test_spec_nv_mainloop_max_temp_decrease",
+        "test_spec_nv_mainloop_curve_boundaries",
+        "test_spec_nv_mainloop_zero_fans",
+        "test_spec_multi_device_no_temp_output",
+        "test_spec_mainloop_temp_failure_no_temp",
         "test_spec_signal_lock_integration",
         "test_spec_e2e_temp_enabled",
     ),
@@ -301,9 +327,13 @@ ANCHOR_COVERAGE: Final[dict[str, AnchorCoverage]] = {
     "spec_macro_table_len": covered("test_spec_print_table_exact_output"),
     "spec_macro_FAN_CURVE_MEDIUM": covered("test_spec_find_curve_selections"),
     "spec_macro_FAN_CURVE_HIGH": covered("test_spec_find_curve_selections"),
-    "spec_print_table_nvspeed_print": covered("test_spec_print_table_exact_output"),
+    "spec_print_table_nvspeed_print": covered(
+        "test_spec_print_table_exact_output", "test_spec_print_table_out_of_range_speed"
+    ),
     "spec_find_curve_nvspeed_print": covered(
-        "test_spec_find_curve_selections", "test_spec_find_curve_error_paths"
+        "test_spec_find_curve_selections",
+        "test_spec_find_curve_error_paths",
+        "test_spec_find_curve_truncated_name",
     ),
     "spec_main_nvspeed_print": covered(
         "test_spec_main_print_success", "test_spec_main_print_missing_curve"
@@ -385,7 +415,7 @@ def build_flags(selected_profile: str) -> tuple[list[str], list[str], list[str]]
         cflags.extend(BASE_CFLAGS)
     else:
         cflags.extend(flag for flag in BASE_CFLAGS if flag not in DEV_DROP_FLAGS)
-    return cflags, env_tokens("CPPFLAGS"), env_tokens("LDFLAGS")
+    return cflags, ["-I../binaryfs", *env_tokens("CPPFLAGS")], env_tokens("LDFLAGS")
 
 
 def ensure_config(root: Path) -> None:
@@ -440,7 +470,7 @@ def write_ninja(
         "  command = rm -f $files",
         "  description = CLEAN $out",
         "",
-        "build nvspeed.o: cc nvspeed.c | config.h macros.h",
+        "build nvspeed.o: cc nvspeed.c | config.h macros.h ../binaryfs/binaryfs.h",
         "  src = nvspeed.c",
         "build nvspeed: link nvspeed.o",
         "build nvspeed-print.o: cc nvspeed-print.c | config.h macros.h",

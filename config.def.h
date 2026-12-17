@@ -16,16 +16,23 @@
 #	define NVSPEED_FILE_LOCK  "nvspeed.lock"
 
 /* Where to print temperature. */
-#	define NVSPEED_FILE_TEMP  "temp"
+#	define NVSPEED_FILE_TEMP     "temp"
+#	define NVSPEED_FILE_TEMP_BFS "temp.bfs"
 
-/* Compile-time switch: if defined as 1, the daemon writes the current GPU
+/* Compile-time switch: if defined as 1, the daemon publishes the current GPU
+ * temperature (max across devices, whole degrees Celsius) as an int64 counter
+ * through binaryfs (mmap'd shared memory, see ../binaryfs/binaryfs.h) at
+ * NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS every INTERVAL seconds. Readers use
+ * bfs_read_weak() and never block. This is the default IPC backend.
+ * Set to 0 to disable. */
+#	define NVSPEED_TEMP_BFS 1
+
+/* Legacy text backend: if defined as 1, the daemon writes the current GPU
  * temperature (in millidegrees Celsius, like hwmon sysfs) to
- * /tmp/nvspeed/temp every INTERVAL seconds. This allows other processes to
- * read the temperature via a simple file read instead of calling NVML
- * directly — useful when multiple processes need GPU temperature, since
- * NVML's internal global lock can be slower than file I/O.
+ * /tmp/nvspeed/temp every INTERVAL seconds, so other tools can read it with a
+ * simple file read. Kept for compatibility; enable at most one backend.
  * Set to 0 (or comment out) to disable. */
-#	define NVSPEED_PRINT_TEMP 1
+#	define NVSPEED_PRINT_TEMP 0
 
 /* Fan speed: 0-255
  * nv_table_temptospeed[temperature] = speed */

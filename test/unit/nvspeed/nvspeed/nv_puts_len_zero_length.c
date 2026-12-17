@@ -13,6 +13,8 @@ test_spec_nv_puts_len_zero_length(void)
 	T_ASSERT_EQ(nv_puts_len(path, O_CREAT | O_EXCL, "", 0), 0);
 	T_ASSERT_EQ(stat(path, &st), 0);
 	T_ASSERT_EQ(st.st_size, 0);
+	T_ASSERT_EQ(st.st_mode & 0777, 0600);
 	unlink(path);
+	T_ASSERT_EQ(nv_puts_len(NVSPEED_TEST_TMPDIR "/nvspeed-no-such-dir/file", O_CREAT, "a", 1), -1);
 	return 0;
 }

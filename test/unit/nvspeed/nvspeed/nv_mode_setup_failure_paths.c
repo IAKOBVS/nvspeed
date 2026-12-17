@@ -4,7 +4,7 @@
 int
 test_spec_nv_mode_setup_failure_paths(void)
 {
-	for (int which = 0; which < 4; ++which) {
+	for (int which = 0; which < 5; ++which) {
 		int result;
 		test_reset_all();
 		result = test_mode_setup_failure_case(which);

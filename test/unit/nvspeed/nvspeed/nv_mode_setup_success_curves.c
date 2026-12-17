@@ -17,6 +17,8 @@ test_spec_nv_mode_setup_success_curves(void)
 		nv_temptospeed = curves[i];
 		nv_mode_setup();
 		T_ASSERT_EQ(access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK), 0);
+		T_ASSERT_EQ(stat(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, &st), 0);
+		T_ASSERT_EQ(st.st_mode & 0777, 0600);
 		T_ASSERT_EQ(sys_chmod_real_fn(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, 0644), 0);
 		content = test_read_file(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, NULL);
 		T_ASSERT(content != NULL);

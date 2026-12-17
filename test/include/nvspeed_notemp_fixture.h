@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "../../config.h"
@@ -18,6 +19,9 @@
 #define NVSPEED_PATH NVSPEED_TEST_TMPDIR "/nvspeed-notemp"
 #undef NVSPEED_PRINT_TEMP
 #define NVSPEED_PRINT_TEMP 0
+#undef NVSPEED_TEMP_BFS
+#define NVSPEED_TEMP_BFS 0
+#define NOTEMP_TEST_ERR NVSPEED_TEST_TMPDIR "/nvspeed-notemp-stderr.log"
 
 #define NVSPEED_FIXTURE_PASTE_(a, b) a##b
 #define NVSPEED_FIXTURE_PASTE(a, b) NVSPEED_FIXTURE_PASTE_(a, b)
@@ -36,6 +40,7 @@ static void
 test_cleanup_notemp(void)
 {
 	unlink(NVSPEED_PATH "/" NVSPEED_FILE_TEMP);
+	unlink(NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS);
 	rmdir(NVSPEED_PATH);
 }
 
@@ -43,6 +48,53 @@ static void
 test_stop_after_one_read(void)
 {
 	nv_quit = 1;
+}
+
+static int
+test_child_stderr(const char *path)
+{
+	fflush(stdout);
+	int fd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+	if (fd < 0)
+		return -1;
+	if (dup2(fd, STDERR_FILENO) < 0) {
+		close(fd);
+		return -1;
+	}
+	close(fd);
+	return 0;
+}
+
+static int
+test_expect_child(const char *label, pid_t pid, int expected_status, const char *needle)
+{
+	int status = 0;
+	int fd;
+	char buf[4096];
+	ssize_t n;
+	if (waitpid(pid, &status, 0) != pid) {
+		fprintf(stderr, "FAIL: %s: waitpid\n", label);
+		return 1;
+	}
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != expected_status) {
+		fprintf(stderr, "FAIL: %s: status=%d\n", label, status);
+		return 1;
+	}
+	if (needle == NULL)
+		return 0;
+	fd = open(NOTEMP_TEST_ERR, O_RDONLY);
+	if (fd < 0) {
+		fprintf(stderr, "FAIL: %s: no stderr capture\n", label);
+		return 1;
+	}
+	n = read(fd, buf, sizeof buf - 1);
+	close(fd);
+	buf[n > 0 ? n : 0] = '\0';
+	if (strstr(buf, needle) == NULL) {
+		fprintf(stderr, "FAIL: %s: stderr %s\n", label, buf);
+		return 1;
+	}
+	return 0;
 }
 #if defined(__GNUC__) || defined(__clang__)
 #	pragma GCC diagnostic pop

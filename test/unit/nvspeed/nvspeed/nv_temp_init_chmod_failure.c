@@ -1,4 +1,5 @@
 #define NVSPEED_TEST_MAIN nv_temp_init_chmod_failure
+#define NVSPEED_TEST_TEXT_IPC 1
 #include "nvspeed_fixture.h"
 
 int

@@ -18,6 +18,14 @@
 
 #include "macros.h"
 
+#if NVSPEED_TEMP_BFS && NVSPEED_PRINT_TEMP
+#	error "enable only one of NVSPEED_TEMP_BFS and NVSPEED_PRINT_TEMP"
+#endif
+
+#if NVSPEED_TEMP_BFS
+#	include "binaryfs.h"
+#endif
+
 /**
  * @brief Sleep interval between fan-control loop iterations.
  *
@@ -92,6 +100,9 @@ nv_nvmlDeviceGetTemperature(nvmlDevice_t device, nvmlTemperatureSensors_t sensor
  * @anchor spec_global_nv_temptospeed
  */
 static const unsigned char *nv_temptospeed = FAN_CURVE_DEFAULT;
+/* All fan curve tables are indexed by temperature in whole degrees Celsius
+ * and must have the same length as the medium table. */
+#define NVSPEED_CURVE_LEN LEN(nv_table_temptospeed_med)
 /* Global variables */
 /**
  * @brief Per-GPU fan control state discovered by nv_init.
@@ -117,13 +128,13 @@ typedef struct {
  *
  * @pre Allocated by nv_init with nv_device_count entries when initialized.
  * @return void A variable has no return value.
- * @post Freed by nv_cleanup; production leaves the pointer dangling after free.
+ * @post Freed and set to NULL by nv_cleanup.
  * @par Side Effects:
  *   Read and written by nv_init, nv_mainloop, and nv_cleanup.
  * @par Threading and Reentrancy:
  *   Not synchronized; single-threaded daemon ownership.
  *
- * @note Tests reset the pointer to NULL after nv_cleanup to avoid a double free.
+ * @note nv_cleanup leaves the pointer NULL, so a second cleanup cannot double free.
  * @anchor spec_global_nv
  */
 static nv_ty *nv;
@@ -188,11 +199,62 @@ static nvmlReturn_t nv_ret = NVML_SUCCESS;
  */
 static volatile sig_atomic_t nv_quit;
 
+#if NVSPEED_TEMP_BFS
+/**
+ * @brief binaryfs writer handle for the shared GPU temperature counter.
+ *
+ * @pre Opened by nv_mainloop with bfs_writer_open before the control loop.
+ * @return void A variable has no return value.
+ * @post Holds the mmap'd counter (whole degrees Celsius); closed by nv_cleanup.
+ * @par Side Effects:
+ *   Written through by nv_temp_bfs_write.
+ * @par Threading and Reentrancy:
+ *   Not synchronized; owned by the single control loop.
+ *
+ * @note Compiled out when NVSPEED_TEMP_BFS is 0.
+ * @anchor spec_global_global_bfs_temp
+ */
+static bfs_writer_ty global_bfs_temp;
+#elif NVSPEED_PRINT_TEMP
+/**
+ * @brief Open descriptor for the millidegree temperature output file.
+ *
+ * @pre Set by nv_temp_init when NVSPEED_PRINT_TEMP is enabled.
+ * @return void A variable has no return value.
+ * @post Remains open for the process lifetime; nv_cleanup removes the path.
+ * @par Side Effects:
+ *   Written through by nv_temp_write with pwrite at offset zero.
+ * @par Threading and Reentrancy:
+ *   Not synchronized; owned by the single control loop.
+ *
+ * @note Compiled out when NVSPEED_PRINT_TEMP is 0.
+ * @anchor spec_global_global_fd_temp
+ */
+static int global_fd_temp = -1;
+/**
+ * @brief Byte length of the last temperature text written to the file.
+ *
+ * @pre Updated only by nv_temp_write.
+ * @return void A variable has no return value.
+ * @post Equals the length of "<temp>000\\n" after a successful write.
+ * @par Side Effects:
+ *   Compared against the new length to decide whether to ftruncate.
+ * @par Threading and Reentrancy:
+ *   Not synchronized; owned by the single control loop.
+ *
+ * @note Tests reset it between temperature-write cases.
+ * @anchor spec_global_global_temp_old_sz
+ */
+static unsigned int global_temp_old_sz = 0;
+#endif
+
 /**
  * @brief nv_mode_cleanup: remove nvspeed runtime files and directory.
  *
- * Unlinks the temp, curve, and lock files under NVSPEED_PATH and removes the
- * directory. Errors are intentionally ignored to make cleanup best-effort.
+ * Unlinks the binaryfs and legacy temp counters, curve, and lock files under
+ * NVSPEED_PATH and removes the directory. Removing the counters lets readers
+ * detach instead of serving a stale temperature. Errors are intentionally
+ * ignored to make cleanup best-effort.
  *
  * @pre NVSPEED_PATH and file-name macros are valid C strings.
  *
@@ -210,6 +272,7 @@ static void
 nv_mode_cleanup(void)
 {
 	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_TEMP);
+	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS);
 	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
 	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_LOCK);
 	(void)rmdir(NVSPEED_PATH);
@@ -224,7 +287,7 @@ nv_mode_cleanup(void)
  * @pre Global NVML/device state is either uninitialized or initialized by nv_init/nv_mainloop.
  *
  * @return void No value is returned.
- * @post NVML is shut down if it was initialized; nv is freed; runtime files are best-effort removed.
+ * @post NVML is shut down if it was initialized; nv is freed and set to NULL; runtime files are best-effort removed.
  * @par Side Effects:
  *   Calls NVML restore/shutdown APIs, frees heap memory, writes warnings to stderr,
  *   and removes runtime files through nv_mode_cleanup.
@@ -237,6 +300,9 @@ nv_mode_cleanup(void)
 static void
 nv_cleanup(void)
 {
+#if NVSPEED_TEMP_BFS
+	bfs_writer_close(&global_bfs_temp);
+#endif
 	nv_mode_cleanup();
 	if (nv_inited) {
 		if (nv) {
@@ -251,16 +317,19 @@ nv_cleanup(void)
 		nvmlShutdown();
 	}
 	free(nv);
+	nv = NULL;
 }
 
 /**
  * @brief nv_exit: report an NVML/error condition, clean up, and terminate the process.
  *
  * Prints errno information when set, prints the NVML error string for ret, runs
- * nv_cleanup, and exits with success for NVML_SUCCESS or failure otherwise.
+ * nv_cleanup, and exits with failure. ret is only used for diagnostics: every
+ * caller reaches this function from an error path, so the process never exits
+ * successfully here.
  *
  * @pre ret is a valid nvmlReturn_t value.
- * @param nvmlReturn_t ret NVML status or NVML_SUCCESS for graceful success exit.
+ * @param nvmlReturn_t ret NVML status reported in the diagnostic message.
  *
  * @return void This function does not return.
  * @post Process has terminated via _Exit.
@@ -279,7 +348,7 @@ nv_exit(nvmlReturn_t ret)
 		perror("nvspeed");
 	fprintf(stderr, "nvspeed: %s\n", nvmlErrorString(ret));
 	nv_cleanup();
-	_Exit(ret == NVML_SUCCESS ? EXIT_SUCCESS : EXIT_FAILURE);
+	_Exit(EXIT_FAILURE);
 }
 
 /**
@@ -423,39 +492,7 @@ nv_step(unsigned int speed, unsigned int last_speed)
 	return (speed > low) ? speed : low;
 }
 
-/**
- * @brief Open descriptor for the millidegree temperature output file.
- *
- * @pre Set by nv_temp_init when NVSPEED_PRINT_TEMP is enabled.
- * @return void A variable has no return value.
- * @post Remains open for the process lifetime; nv_cleanup removes the path.
- * @par Side Effects:
- *   Written through by nv_temp_write with pwrite at offset zero.
- * @par Threading and Reentrancy:
- *   Not synchronized; owned by the single control loop.
- *
- * @note Compiled out when NVSPEED_PRINT_TEMP is 0.
- * @anchor spec_global_global_fd_temp
- */
 #if NVSPEED_PRINT_TEMP
-static int global_fd_temp = -1;
-#endif
-/**
- * @brief Byte length of the last temperature text written to the file.
- *
- * @pre Updated only by nv_temp_write.
- * @return void A variable has no return value.
- * @post Equals the length of "<temp>000\\n" after a successful write.
- * @par Side Effects:
- *   Compared against the new length to decide whether to ftruncate.
- * @par Threading and Reentrancy:
- *   Not synchronized; owned by the single control loop.
- *
- * @note Tests reset it between temperature-write cases.
- * @anchor spec_global_global_temp_old_sz
- */
-static unsigned int global_temp_old_sz = 0;
-
 /* Not nul-terminated */
 /**
  * @brief c_utoa_lt3_p: format an unsigned integer < 1000 into a character buffer.
@@ -516,7 +553,8 @@ c_utoa_lt3_p(unsigned int num, char *buf)
 static int
 nv_temp_init(void)
 {
-	int fd = open(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, O_CREAT | O_WRONLY);
+	int fd = open(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, O_CREAT | O_WRONLY,
+	              S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
 	if (unlikely(fd < 0)) {
 		DIE_GRACEFUL(nv_ret);
 		return -1;
@@ -532,7 +570,8 @@ nv_temp_init(void)
  * @brief nv_temp_write: write GPU temperature to the temp file in millidegrees.
  *
  * Formats temp as decimal, appends "000\n" to mimic hwmon millidegrees, truncates
- * the file when output length changes, and writes with pwrite at offset 0.
+ * the file when output length changes, and writes the whole buffer with pwrite
+ * starting at offset 0, retrying short writes.
  *
  * @pre fd is an open writable descriptor; old_temp_len points to writable storage.
  * @param int fd File descriptor for the temperature file.
@@ -554,19 +593,62 @@ nv_temp_write(int fd, unsigned int temp, unsigned int *old_temp_len)
 {
 	char buf[8];
 	unsigned int size = c_utoa_lt3_p(temp, buf) - buf;
+	unsigned int written = 0;
 	/* Print milidegrees, like sysfs. */
 	memcpy(buf + size, "000\n", 4);
 	size += 4;
 	if (unlikely(size != *old_temp_len)) {
+		if (unlikely(ftruncate(fd, size) == -1)) {
+			DIE_GRACEFUL(nv_ret);
+			return -1;
+		}
 		*old_temp_len = size;
-		ftruncate(fd, size);
 	}
-	if (unlikely(pwrite(fd, buf, size, 0) < 0)) {
-		DIE_GRACEFUL(nv_ret);
+	while (written < size) {
+		ssize_t write_sz = pwrite(fd, buf + written, size - written, (off_t)written);
+		if (unlikely(write_sz <= 0)) {
+			DIE_GRACEFUL(nv_ret);
+			return -1;
+		}
+		written += (unsigned int)write_sz;
+	}
+	return 0;
+}
+#endif /* NVSPEED_PRINT_TEMP */
+
+#if NVSPEED_TEMP_BFS
+/**
+ * @brief nv_temp_bfs_write: publish the max GPU temperature to the binaryfs counter.
+ *
+ * Stores temp (whole degrees Celsius) as an int64 with bfs_write. The counter
+ * is created and mmap'd on first use; readers use bfs_read_weak and never
+ * block.
+ *
+ * @pre global_bfs_temp was opened by nv_mainloop; temp is a plausible GPU temperature.
+ * @param unsigned int temp Temperature in degrees Celsius.
+ *
+ * @return int Returns 0 on success; fatal write errors terminate via DIE_GRACEFUL.
+ * @post On success, the shared counter holds temp.
+ * @par Side Effects:
+ *   Creates/maps the counter file if needed and stores the atomic value.
+ * @par Threading and Reentrancy:
+ *   Not thread-safe; single writer owned by the control loop.
+ *
+ * @note Compiled out when NVSPEED_TEMP_BFS is 0.
+ * @anchor spec_nv_temp_bfs_write
+ */
+static int
+nv_temp_bfs_write(unsigned int temp)
+{
+	int rc = bfs_write(&global_bfs_temp, (int64_t)temp);
+	if (unlikely(rc)) {
+		errno = -rc;
+		DIE_GRACEFUL(NVML_ERROR_UNKNOWN);
 		return -1;
 	}
 	return 0;
 }
+#endif /* NVSPEED_TEMP_BFS */
 
 /**
  * @brief nv_mainloop: periodically read GPU temperatures and apply fan speeds.
@@ -590,10 +672,24 @@ nv_temp_write(int fd, unsigned int temp, unsigned int *old_temp_len)
 static void
 nv_mainloop(void)
 {
-#if NVSPEED_PRINT_TEMP
+#if NVSPEED_TEMP_BFS
+	int bfs_rc;
+	/* Release the previous mapping so a repeated call does not leak it. */
+	bfs_writer_close(&global_bfs_temp);
+	bfs_rc = bfs_writer_open(&global_bfs_temp, NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS);
+	if (unlikely(bfs_rc)) {
+		errno = -bfs_rc;
+		DIE_GRACEFUL(NVML_ERROR_UNKNOWN);
+	}
+#elif NVSPEED_PRINT_TEMP
+	if (global_fd_temp >= 0) {
+		close(global_fd_temp);
+		global_fd_temp = -1;
+	}
 	global_fd_temp = nv_temp_init();
 #endif
-	unsigned int last_max = 0;
+	/* Sentinel: the first sample is always published, even 0 degrees C. */
+	unsigned int last_max = (unsigned int)-1;
 	unsigned int speed;
 	unsigned int temp;
 	for (; !nv_quit; ) {
@@ -605,7 +701,8 @@ nv_mainloop(void)
 			if (temp > max)
 				max = temp;
 			DBG(fprintf(stderr, "%s:%d:%s: getting temp for GPU%d: %d.\n", __FILE__, __LINE__, ASSERT_FUNC, i, temp));
-			speed = nv_temptospeed[temp];
+			/* Clamp out-of-range readings to the hottest curve entry. */
+			speed = nv_temptospeed[temp < NVSPEED_CURVE_LEN ? temp : NVSPEED_CURVE_LEN - 1];
 			DBG(fprintf(stderr, "%s:%d:%s: getting speed for GPU%d: %d.\n", __FILE__, __LINE__, ASSERT_FUNC, i, speed));
 			speed = nv_step(speed, nv[i].speed_last);
 			/* Avoid updating if speed has not changed. */
@@ -619,7 +716,13 @@ nv_mainloop(void)
 					DIE_GRACEFUL(nv_ret);
 			}
 		}
-#if NVSPEED_PRINT_TEMP
+#if NVSPEED_TEMP_BFS
+		/* Publish to the shared counter, if temp has changed. */
+		if (max != last_max) {
+			nv_temp_bfs_write(max);
+			last_max = max;
+		}
+#elif NVSPEED_PRINT_TEMP
 		/* Write to tmpfs, if temp has changed */
 		if (max != last_max) {
 			nv_temp_write(global_fd_temp, max, &global_temp_old_sz);
@@ -633,7 +736,8 @@ nv_mainloop(void)
 /**
  * @brief nv_puts_len: write a fixed-length buffer to a named file.
  *
- * Opens filename with O_WRONLY|oflag, writes len bytes from buf, and closes fd.
+ * Opens filename with O_WRONLY|oflag and mode 0600, writes all len bytes from
+ * buf (retrying short writes), and closes fd.
  *
  * @pre filename is a valid path; buf points to at least len readable bytes.
  * @param const char *filename Target filesystem path.
@@ -654,13 +758,17 @@ nv_mainloop(void)
 static int
 nv_puts_len(const char *filename, int oflag, const char *buf, unsigned int len)
 {
-	int fd = open(filename, O_WRONLY | oflag);
+	int fd = open(filename, O_WRONLY | oflag, S_IRUSR | S_IWUSR);
+	unsigned int written = 0;
 	if (unlikely(fd == -1))
 		return -1;
-	int write_sz = write(fd, buf, len);
-	if (unlikely(write_sz == -1)) {
-		close(fd);
-		return -1;
+	while (written < len) {
+		int write_sz = write(fd, buf + written, len - written);
+		if (unlikely(write_sz <= 0)) {
+			close(fd);
+			return -1;
+		}
+		written += (unsigned int)write_sz;
 	}
 	if (unlikely(close(fd) == -1))
 		return -1;
@@ -758,6 +866,10 @@ static const char *usage = "Usage: nvspeed [OPTIONS]...\n"
 int
 main(int argc, char **argv)
 {
+	if (argc > 2) {
+		fprintf(stderr, "%s", usage);
+		exit(EXIT_FAILURE);
+	}
 	if (argc == 2) {
 		if (!strcmp(argv[1], "--medium")) {
 			printf("nvspeed: using medium fan speed.\n");

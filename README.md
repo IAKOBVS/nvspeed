@@ -31,10 +31,12 @@ $ sudo nvspeed
 ## Configuration
 Temperature and fan speed are configured in config.h.
 
-### Temperature file (`NVSPEED_PRINT_TEMP`)
-The daemon writes the current GPU temperature (max across all devices) to
-`/tmp/nvspeed/temp` every `INTERVAL` seconds in **millidegrees Celsius**
-(e.g. `45000\n` for 45 °C), mimicking the Linux hwmon sysfs interface.
-This lets external tools read the temperature without calling NVML directly.
+### Temperature IPC (`NVSPEED_TEMP_BFS`)
+By default the daemon publishes the current GPU temperature (max across all
+devices) as an `int64_t` in **whole degrees Celsius** through
+[`binaryfs`](../binaryfs/binaryfs.h) at `/tmp/nvspeed/temp.bfs` every
+`INTERVAL` seconds. Readers use `bfs_read_weak()` and never block.
 
-To disable, set `#define NVSPEED_PRINT_TEMP 0` in `config.h` and rebuild.
+The legacy text file backend (`NVSPEED_PRINT_TEMP`) is kept: it writes
+**millidegrees Celsius** (e.g. `45000\n` for 45 °C) to `/tmp/nvspeed/temp`,
+mimicking hwmon sysfs. Select a backend in `config.h` and rebuild.

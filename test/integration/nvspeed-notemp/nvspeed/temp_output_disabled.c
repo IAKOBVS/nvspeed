@@ -27,10 +27,9 @@ test_spec_temp_output_disabled(void)
 	T_ASSERT_EQ(nvml_fake.set_speed_calls, 1);
 	T_ASSERT_EQ(nvml_fake.speed_calls[0].value, nv_table_temptospeed_med[60]);
 	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, F_OK) != 0);
-	T_ASSERT_EQ(global_temp_old_sz, 0);
+	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS, F_OK) != 0);
 	nv_cleanup();
-	T_ASSERT(nv != NULL);
-	nv = NULL;
+	T_ASSERT(nv == NULL);
 	nv_inited = 0;
 	T_ASSERT(access(NVSPEED_PATH, F_OK) != 0);
 	return 0;

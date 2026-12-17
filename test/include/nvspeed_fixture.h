@@ -3,6 +3,7 @@
 
 #include "test.h"
 #include "fake_nvml.h"
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -16,6 +17,14 @@
 #include <unistd.h>
 
 #include "../../config.h"
+
+/* Tests that cover the kept legacy text backend request it explicitly. */
+#ifdef NVSPEED_TEST_TEXT_IPC
+#	undef NVSPEED_TEMP_BFS
+#	define NVSPEED_TEMP_BFS 0
+#	undef NVSPEED_PRINT_TEMP
+#	define NVSPEED_PRINT_TEMP 1
+#endif
 
 #undef NVML_HEADER
 #define NVML_HEADER "test/include/fake_nvml.h"
@@ -38,11 +47,15 @@ static int (*const sys_close_fn)(int) = close;
 static int (*const sys_chmod_real_fn)(const char *, mode_t) = chmod;
 
 static int test_chmod_fail;
+static int test_chmod_skip;
 static int test_ftruncate_fail;
 static int test_write_fail;
 static int test_pwrite_fail;
 static int test_close_fail;
+static unsigned int test_write_max;
+static unsigned int test_pwrite_max;
 static unsigned int test_chmod_calls;
+static unsigned int test_ftruncate_calls;
 static unsigned int test_write_calls;
 static unsigned int test_pwrite_calls;
 static unsigned int test_close_calls;
@@ -59,12 +72,15 @@ test_chmod(const char *path, mode_t mode)
 		errno = EACCES;
 		return -1;
 	}
+	if (test_chmod_skip)
+		return 0;
 	return sys_chmod_fn(path, mode);
 }
 
 static int
 test_ftruncate(int fd, off_t len)
 {
+	++test_ftruncate_calls;
 	if (test_ftruncate_fail) {
 		errno = EIO;
 		return -1;
@@ -76,6 +92,8 @@ static ssize_t
 test_write(int fd, const void *buf, size_t len)
 {
 	++test_write_calls;
+	if (test_write_max && len > test_write_max)
+		len = test_write_max;
 	test_last_written_len = len < sizeof test_last_written ? len : sizeof test_last_written;
 	memcpy(test_last_written, buf, test_last_written_len);
 	if (test_write_fail && len > 0) {
@@ -93,6 +111,8 @@ test_pwrite(int fd, const void *buf, size_t len, off_t off)
 		errno = EIO;
 		return -1;
 	}
+	if (test_pwrite_max && len > test_pwrite_max)
+		len = test_pwrite_max;
 	return sys_pwrite_fn(fd, buf, len, off);
 }
 
@@ -147,6 +167,7 @@ test_cleanup_paths(void)
 	unlink(NVSPEED_PATH "/evidence");
 	unlink(NVSPEED_PATH "/cli-stdout");
 	unlink(NVSPEED_PATH "/" NVSPEED_FILE_TEMP);
+	unlink(NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS);
 	unlink(NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
 	unlink(NVSPEED_PATH "/" NVSPEED_FILE_LOCK);
 	rmdir(NVSPEED_PATH);
@@ -160,19 +181,51 @@ test_stop_after_reads(void)
 }
 
 static void
+test_close_temp_writers(void)
+{
+#if NVSPEED_PRINT_TEMP
+	if (global_fd_temp >= 0) {
+		close(global_fd_temp);
+		global_fd_temp = -1;
+	}
+#endif
+#if NVSPEED_TEMP_BFS
+	bfs_writer_close(&global_bfs_temp);
+#endif
+}
+
+#if NVSPEED_TEMP_BFS
+static int
+test_bfs_read(int64_t *out)
+{
+	bfs_reader_ty reader;
+	if (bfs_reader_open(&reader, NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS))
+		return -1;
+	int rc = bfs_read_weak(&reader, out) ? 0 : -1;
+	bfs_reader_close(&reader);
+	return rc;
+}
+#endif
+
+static void
 test_reset_all(void)
 {
+	test_close_temp_writers();
 	nv_mode_cleanup();
 	test_cleanup_paths();
 	mkdir(NVSPEED_TEST_TMPDIR, 0755);
 	mkdir(NVSPEED_PATH, 0755);
 	nvml_fake_reset();
 	test_chmod_fail = 0;
+	test_chmod_skip = 0;
 	test_ftruncate_fail = 0;
 	test_write_fail = 0;
 	test_pwrite_fail = 0;
 	test_close_fail = 0;
+	test_write_max = 0;
+	test_pwrite_max = 0;
 	test_chmod_calls = 0;
+	test_ftruncate_calls = 0;
 	test_write_calls = 0;
 	test_pwrite_calls = 0;
 	test_close_calls = 0;
@@ -187,18 +240,27 @@ test_reset_all(void)
 	nv_temptospeed = FAN_CURVE_DEFAULT;
 	nv_ts.tv_sec = 0;
 	nv_ts.tv_nsec = 0;
+#if NVSPEED_PRINT_TEMP
 	global_temp_old_sz = 0;
+#endif
 	free(nv);
 	nv = NULL;
 }
 
-static void
-test_close_temp_fd(void)
+static int
+test_open_fd_count(void)
 {
-	if (global_fd_temp >= 0) {
-		close(global_fd_temp);
-		global_fd_temp = -1;
+	DIR *dir = opendir("/proc/self/fd");
+	struct dirent *entry;
+	int count = 0;
+	if (dir == NULL)
+		return -1;
+	while ((entry = readdir(dir)) != NULL) {
+		if (entry->d_name[0] != '.')
+			++count;
 	}
+	closedir(dir);
+	return count;
 }
 
 static char *
@@ -296,7 +358,7 @@ test_setup_devices(unsigned int count, const unsigned int *last, const unsigned 
 static void
 test_free_devices(void)
 {
-	test_close_temp_fd();
+	test_close_temp_writers();
 	free(nv);
 	nv = NULL;
 	nv_device_count = 0;
@@ -305,6 +367,8 @@ test_free_devices(void)
 static void
 test_run_loop(unsigned int expected_reads)
 {
+	/* nv_mainloop opens the temp backend; release the previous run's handle. */
+	test_close_temp_writers();
 	nv_quit = 0;
 	test_temp_reads = 0;
 	test_stop_at = expected_reads;
@@ -331,13 +395,18 @@ test_init_failure_case(int which)
 		case 4: nvml_fake.fail_fanspeed = 1; break;
 		case 5: nvml_fake.fail_numfans = 1; break;
 		case 6: nv_temptospeed = test_low_curve; break;
+		case 7:
+			nvml_fake.device_count = 2;
+			nvml_fake.num_fans[0] = 1;
+			nvml_fake.num_fans[1] = 1;
+			nvml_fake.fail_handle_after = 1;
+			break;
 		default: _exit(78);
 		}
 		(void)nv_init();
 		_exit(0);
 	}
-	return test_expect_child("nv_init failure", pid,
-	                         which == 6 ? EXIT_SUCCESS : EXIT_FAILURE, "nvspeed:");
+	return test_expect_child("nv_init failure", pid, EXIT_FAILURE, "nvspeed:");
 }
 
 
@@ -396,6 +465,9 @@ test_mode_setup_failure_case(int which)
 				_exit(79);
 		} else if (which == 2) {
 			test_write_fail = 1;
+		} else if (which == 4) {
+			nv_ret = NVML_SUCCESS;
+			test_chmod_fail = 1;
 		} else {
 			test_chmod_fail = 1;
 		}
