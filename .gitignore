@@ -1,6 +1,13 @@
-nvspeed
-nvspeed-print
+/nvspeed
+/nvspeed-print
 config.h
+test_notemp
+test_print
+*.o
+build.ninja
+.ninja_log
+compile_commands.json
+__pycache__/
 test/bin/
 test/build/
 test/gen/

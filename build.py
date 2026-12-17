@@ -155,6 +155,14 @@ class TestGroup:
         return Path("test/build") / self.slug
 
 
+def case_function(case: TestCase) -> str:
+    return case.function
+
+
+def group_slug(group: TestGroup) -> str:
+    return group.slug
+
+
 def discover_test_groups(root: Path) -> tuple[TestGroup, ...]:
     test_root = root / "test"
     grouped: dict[tuple[str, ...], list[TestCase]] = {}
@@ -168,7 +176,10 @@ def discover_test_groups(root: Path) -> tuple[TestGroup, ...]:
             if len(parts) < 4 or parts[0] != kind or "." in parts[-2]:
                 raise ValueError(f"invalid test path: {rel}")
             text = path.read_text(encoding="utf-8")
-            definitions = TEST_DEF_PATTERN.findall(text)
+            definitions = [
+                cast(str, match.group(1))
+                for match in TEST_DEF_PATTERN.finditer(text)
+            ]
             expected_function = f"test_spec_{path.stem}"
             if len(definitions) != 1 or definitions[0] != expected_function:
                 raise ValueError(f"expected one matching test_spec function: {rel}")
@@ -179,10 +190,10 @@ def discover_test_groups(root: Path) -> tuple[TestGroup, ...]:
                 TestCase(path.relative_to(root), definitions[0])
             )
     groups = [
-        TestGroup(key, tuple(sorted(cases, key=lambda case: case.function)))
+        TestGroup(key, tuple(sorted(cases, key=case_function)))
         for key, cases in grouped.items()
     ]
-    return tuple(sorted(groups, key=lambda group: group.slug))
+    return tuple(sorted(groups, key=group_slug))
 
 
 def write_generated_runners(

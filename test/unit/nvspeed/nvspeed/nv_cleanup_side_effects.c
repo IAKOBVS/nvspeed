@@ -1,0 +1,33 @@
+#define NVSPEED_TEST_MAIN nv_cleanup_side_effects
+#include "nvspeed_fixture.h"
+
+int
+test_spec_nv_cleanup_side_effects(void)
+{
+	unsigned int fans[2] = {1, 3};
+	unsigned int last[2] = {33, 50};
+	test_reset_all();
+	nvml_fake_reset();
+	test_setup_devices(2, last, fans);
+	nv_inited = 1;
+	test_write_file(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, "55000\n");
+	test_write_file(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, "medium\n");
+	test_write_file(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, "");
+	nv_cleanup();
+	T_ASSERT_EQ(nvml_fake.set_policy_calls, 4);
+	for (unsigned int call = 0; call < 4; ++call) {
+		T_ASSERT_EQ(nvml_fake.policy_calls[call].device, call < 1 ? 0 : 1);
+		T_ASSERT_EQ(nvml_fake.policy_calls[call].fan, call < 1 ? 0 : call - 1);
+		T_ASSERT_EQ(nvml_fake.policy_calls[call].policy,
+		            (unsigned int)NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
+	}
+	T_ASSERT_EQ(nvml_fake.shutdown_calls, 1);
+	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, F_OK) != 0);
+	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, F_OK) != 0);
+	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK) != 0);
+	T_ASSERT(access(NVSPEED_PATH, F_OK) != 0);
+	T_ASSERT(nv != NULL);
+	nv = NULL;
+	nv_inited = 0;
+	return 0;
+}
