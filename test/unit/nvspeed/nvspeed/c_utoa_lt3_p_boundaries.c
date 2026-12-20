@@ -5,34 +5,22 @@
 int
 test_spec_c_utoa_lt3_p_boundaries(void)
 {
-	char buf[8];
-	char *end;
-	memset(buf, 'x', sizeof buf);
-	end = c_utoa_lt3_p(10, buf);
-	T_ASSERT_EQ(end - buf, 2);
-	T_ASSERT_MEM(buf, "10", 2);
-	T_ASSERT_EQ(buf[2], 'x');
-	end = c_utoa_lt3_p(999, buf);
-	T_ASSERT_EQ(end - buf, 3);
-	T_ASSERT_MEM(buf, "999", 3);
-	T_ASSERT_EQ(buf[3], 'x');
-	end = c_utoa_lt3_p(0, buf);
-	T_ASSERT_EQ(end - buf, 1);
-	T_ASSERT_EQ(buf[0], '0');
-	memset(buf, 'x', sizeof buf);
-	end = c_utoa_lt3_p(9, buf);
-	T_ASSERT_EQ(end - buf, 1);
-	T_ASSERT_MEM(buf, "9", 1);
-	T_ASSERT_EQ(buf[1], 'x');
-	memset(buf, 'x', sizeof buf);
-	end = c_utoa_lt3_p(99, buf);
-	T_ASSERT_EQ(end - buf, 2);
-	T_ASSERT_MEM(buf, "99", 2);
-	T_ASSERT_EQ(buf[2], 'x');
-	memset(buf, 'x', sizeof buf);
-	end = c_utoa_lt3_p(100, buf);
-	T_ASSERT_EQ(end - buf, 3);
-	T_ASSERT_MEM(buf, "100", 3);
-	T_ASSERT_EQ(buf[3], 'x');
+	char path[] = NVSPEED_TEST_TMPDIR "/nvspeed-utoa-XXXXXX";
+	int fd = mkstemp(path);
+	unsigned int old_len = 0;
+	T_ASSERT(fd >= 0);
+	/* Drive every value through nv_temp_write, the only production caller, so
+	 * each inlined copy of c_utoa_lt3_p sees all three digit ranges. */
+	for (unsigned int num = 0; num < 1000; ++num) {
+		char expected[16];
+		char out[16] = {0};
+		int len = snprintf(expected, sizeof expected, "%u000\n", num);
+		T_ASSERT_EQ(nv_temp_write(fd, num, &old_len), 0);
+		T_ASSERT_EQ(old_len, (unsigned int)len);
+		T_ASSERT_EQ(pread(fd, out, sizeof out, 0), (ssize_t)len);
+		T_ASSERT_MEM(out, expected, (size_t)len);
+	}
+	close(fd);
+	unlink(path);
 	return 0;
 }

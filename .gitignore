@@ -5,9 +5,15 @@ test_notemp
 test_print
 *.o
 build.ninja
+build-coverage.ninja
 .ninja_log
+.ninja_deps
 compile_commands.json
 __pycache__/
 test/bin/
 test/build/
+test/bin-coverage/
+test/build-coverage/
+.test/
+.coverage/
 test/gen/

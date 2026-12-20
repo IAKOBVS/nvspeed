@@ -1,5 +1,39 @@
 # Changelog
 
+## 2026-12-20 14:17 WIB
+
+### Coverage command and focused unit tests
+
+- **`build.py`**: New `coverage` command. It builds only the unit suites with
+  `-O0 -g --coverage` (LTO/analyzer/`-march=native` dropped) into
+  `test/build-coverage/` and `test/bin-coverage/`, runs them, then reports
+  gcovr line+branch coverage for `nvspeed.c` and `nvspeed-print.c`. Test
+  groups can now be relocated to separate output roots, and `write_ninja` can
+  emit an auxiliary ninja file without production targets.
+- **`build.py`**: gcovr is driven through a small generated gcov wrapper. The
+  JSON intermediate format has no branch numbers, and block ids differ between
+  the binaryfs and legacy-text builds, so branches from the same line compiled
+  in many translation units could not be merged; the classic text format keeps
+  branch numbers. Unit coverage went from 75.5% to 99.3% branches once the
+  merge was correct (same tests).
+- **`test/include/nvspeed_fixture.h`**: Added `signal`/`calloc` failure
+  injection, an over-long `NVSPEED_PATH` mode, and gcov counter flushing before
+  `_Exit`/`_exit` so child-only error paths are recorded.
+- **New unit tests**: `main_paths`, `nv_sig_handler_sets_quit`,
+  `nv_sig_setup_failure_paths`, `nv_init_calloc_failure`,
+  `nv_temp_bfs_write_failure`, `nv_mainloop_bfs_open_failure`,
+  `nv_mainloop_bfs_path_too_long`, `nv_mainloop_temp_fd_reopen`,
+  `nv_mode_setup_mkdir_success`, `nv_mode_setup_high_write_failure`,
+  `main_print_success_unit`; `c_utoa_lt3_p_boundaries` now drives all values
+  through `nv_temp_write` from one call site.
+
+Baseline vs final unit coverage: lines 84.3% -> 97.8%, branches 80.6% -> 99.3%.
+Remaining misses are unreachable: `nvspeed.c:352` (brace after `_Exit`),
+`560`/`603`/`611`/`647` (returns after `DIE_GRACEFUL`), `886` and its branch
+`885` (`nv_init` never returns non-zero).
+
+Verified: `build.py test` (6 binaries, 74 ok, 6 PASS), `build.py spec-check`.
+
 ## 2026-12-18 00:26 WIB
 
 ### binaryfs sequence heartbeat

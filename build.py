@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Sequence, cast
 
-USAGE: Final[str] = "usage: python3 build.py {build|test|all|clean|distclean|config|install|uninstall|spec-check|help}"
+USAGE: Final[str] = "usage: python3 build.py {build|test|all|clean|distclean|config|install|uninstall|spec-check|coverage|help}"
 TEST_TMP_DIRS: Final[tuple[str, ...]] = ("nvspeed-it", "nvspeed-print-it", "nvspeed-notemp")
 TEST_TMP_FILES: Final[tuple[str, ...]] = (
     "nvspeed-stderr.log",
@@ -73,6 +73,35 @@ BASE_CFLAGS: Final[tuple[str, ...]] = (
 )
 PROFILES: Final[frozenset[str]] = frozenset({"dev", "release"})
 DEV_DROP_FLAGS: Final[frozenset[str]] = frozenset({"-flto", "-fanalyzer", "-march=native"})
+COVERAGE_DROP_FLAGS: Final[frozenset[str]] = frozenset({"-O2", "-flto", "-fanalyzer", "-march=native"})
+COVERAGE_EXTRA_FLAGS: Final[tuple[str, ...]] = ("-O0", "-g", "--coverage")
+COVERAGE_DEFINES: Final[tuple[str, ...]] = ("-DNVSPEED_TEST_GCOV=1",)
+COVERAGE_FILTERS: Final[tuple[str, ...]] = ("nvspeed\\.c$", "nvspeed-print\\.c$")
+COVERAGE_BIN_DIR: Final[Path] = Path(".coverage/bin")
+COVERAGE_BUILD_DIR: Final[Path] = Path(".coverage/obj")
+COVERAGE_NINJA: Final[str] = "build-coverage.ninja"
+# gcovr's JSON intermediate format carries no branch numbers, so branches from
+# the same source line compiled into several translation units (every unit test
+# includes nvspeed.c) cannot be merged: each TU's copy is counted separately.
+# The classic text format keeps branch numbers. Dropping --all-blocks also drops
+# block ids, which differ between the binaryfs and legacy-text builds of
+# nv_mainloop/nv_cleanup and would defeat the merge the same way.
+GCOV_WRAPPER: Final[str] = """\
+#!/usr/bin/env python3
+import subprocess
+import sys
+
+DROP = {"--json-format", "--conditions", "--all-blocks"}
+
+
+def main() -> int:
+    args = [arg for arg in sys.argv[1:] if arg not in DROP]
+    return subprocess.call(["gcov", *args])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+"""
 PROFILE_ENV: Final[str] = "NVSPEED_PROFILE"
 CCACHE_ENV: Final[str] = "NVSPEED_CCACHE"
 TMPDIR_ENV: Final[str] = "NVSPEED_TEST_TMPDIR"
@@ -138,6 +167,8 @@ class TestCase:
 class TestGroup:
     key: tuple[str, ...]
     cases: tuple[TestCase, ...]
+    bin_root: Path = Path(".test/bin")
+    build_root: Path = Path(".test/obj")
 
     @property
     def slug(self) -> str:
@@ -149,11 +180,17 @@ class TestGroup:
 
     @property
     def binary(self) -> Path:
-        return Path("test/bin") / self.slug
+        return self.bin_root / self.slug
 
     @property
     def object_dir(self) -> Path:
-        return Path("test/build") / self.slug
+        return self.build_root / self.slug
+
+
+def relocate_groups(
+    groups: Sequence[TestGroup], bin_root: Path, build_root: Path
+) -> tuple[TestGroup, ...]:
+    return tuple(TestGroup(group.key, group.cases, bin_root, build_root) for group in groups)
 
 
 def case_function(case: TestCase) -> str:
@@ -437,7 +474,9 @@ def write_compdb(root: Path) -> None:
         capture_output=True,
         text=True,
     )
-    (root / "compile_commands.json").write_text(result.stdout, encoding="utf-8")
+    path = root / "compile_commands.json"
+    if not path.exists() or path.read_text(encoding="utf-8") != result.stdout:
+        path.write_text(result.stdout, encoding="utf-8")
 
 
 def write_ninja(
@@ -448,9 +487,14 @@ def write_ninja(
     cppflags: Sequence[str],
     ldflags: Sequence[str],
     tmpdir: Path,
+    *,
+    ninja_name: str = "build.ninja",
+    groups: Sequence[TestGroup] | None = None,
+    production: bool = True,
+    write_db: bool = True,
 ) -> None:
-    groups = discover_test_groups(root)
-    write_generated_runners(root, groups)
+    selected = discover_test_groups(root) if groups is None else groups
+    write_generated_runners(root, selected)
     test_flags = list(cflags) + [
         f"-DNVSPEED_TEST_TMPDIR={c_string(str(tmpdir))}",
         "-Wno-analyzer-fd-leak",
@@ -482,17 +526,25 @@ def write_ninja(
         "  command = rm -f $files",
         "  description = CLEAN $out",
         "",
-        "build nvspeed.o: cc nvspeed.c | config.h macros.h lib/binaryfs.h",
-        "  src = nvspeed.c",
-        "build nvspeed: link nvspeed.o",
-        "build nvspeed-print.o: cc nvspeed-print.c | config.h macros.h",
-        "  src = nvspeed-print.c",
-        "build nvspeed-print: link nvspeed-print.o | nvspeed",
     ]
-    objects = ["nvspeed.o", "nvspeed-print.o"]
+    objects: list[str] = []
+    products: list[str] = []
+    if production:
+        objects = ["nvspeed.o", "nvspeed-print.o"]
+        products = ["nvspeed", "nvspeed-print", *objects]
+        lines.extend(
+            [
+                "build nvspeed.o: cc nvspeed.c | config.h macros.h lib/binaryfs.h",
+                "  src = nvspeed.c",
+                "build nvspeed: link nvspeed.o",
+                "build nvspeed-print.o: cc nvspeed-print.c | config.h macros.h",
+                "  src = nvspeed-print.c",
+                "build nvspeed-print: link nvspeed-print.o | nvspeed",
+            ]
+        )
     test_objects: list[str] = []
     group_binaries: list[str] = []
-    for group in groups:
+    for group in selected:
         flags = list(test_flags) + list(GROUP_EXTRA_FLAGS.get(group.key, ()))
         group_objects: list[str] = []
         for case in group.cases:
@@ -519,27 +571,35 @@ def write_ninja(
             ]
         )
         group_binaries.append(str(group.binary))
-    clean_files = " ".join(
-        ("nvspeed", "nvspeed-print") + tuple(objects) + tuple(test_objects) + tuple(group_binaries)
-    )
+    clean_files = " ".join((*products, *test_objects, *group_binaries))
     lines.extend(
         [
             "",
-            "build build: phony nvspeed nvspeed-print",
             "build test-binaries: phony " + " ".join(group_binaries),
-            "build all: phony nvspeed nvspeed-print " + " ".join(group_binaries),
+        ]
+    )
+    if production:
+        lines.extend(
+            [
+                "build build: phony nvspeed nvspeed-print",
+                "build all: phony nvspeed nvspeed-print " + " ".join(group_binaries),
+            ]
+        )
+    lines.extend(
+        [
             "",
             "build clean: clean",
             f"  files = {clean_files}",
             "build distclean: clean",
-            f"  files = {clean_files} build.ninja .ninja_deps .ninja_log",
+            f"  files = {clean_files} {ninja_name} .ninja_deps .ninja_log",
         ]
     )
     content = "\n".join(lines) + "\n"
-    path = root / "build.ninja"
+    path = root / ninja_name
     if not path.exists() or path.read_text(encoding="utf-8") != content:
         path.write_text(content, encoding="utf-8")
-    write_compdb(root)
+    if write_db:
+        write_compdb(root)
 
 
 def run_status(argv: Sequence[str], root: Path) -> int:
@@ -558,8 +618,8 @@ def run_captured(argv: Sequence[str], root: Path) -> CommandResult:
     )
 
 
-def run_ninja(root: Path, ninja: str, target: str) -> int:
-    return run_status([ninja, "-f", "build.ninja", target], root)
+def run_ninja(root: Path, ninja: str, target: str, ninja_file: str = "build.ninja") -> int:
+    return run_status([ninja, "-f", ninja_file, target], root)
 
 
 def run_binary(root: Path, name: str) -> tuple[int, int, int]:
@@ -607,6 +667,82 @@ def cleanup_test_tmpdir(tmpdir: Path) -> None:
     for pattern in TEST_TMP_PATTERNS:
         for path in tmpdir.glob(pattern):
             path.unlink(missing_ok=True)
+
+
+def coverage_flags() -> list[str]:
+    flags = [flag for flag in BASE_CFLAGS if flag not in COVERAGE_DROP_FLAGS]
+    flags.extend(COVERAGE_EXTRA_FLAGS)
+    return flags
+
+
+def gcov_wrapper(root: Path) -> Path:
+    wrapper = root / COVERAGE_BUILD_DIR / "gcov-wrapper.py"
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
+    wrapper.write_text(GCOV_WRAPPER, encoding="utf-8")
+    wrapper.chmod(0o755)
+    return wrapper
+
+
+def gcovr_report(root: Path) -> int:
+    gcovr = shutil.which("gcovr")
+    if gcovr is None:
+        print("build.py: gcovr not found in PATH", file=sys.stderr)
+        return 1
+    argv = [
+        gcovr,
+        "--root",
+        str(root),
+        "--gcov-executable",
+        str(gcov_wrapper(root)),
+        "--branch",
+        "--merge-lines",
+        "--txt",
+        "--txt-metric",
+        "branch",
+        "--print-summary",
+    ]
+    for pattern in COVERAGE_FILTERS:
+        argv.extend(("--filter", pattern))
+    return run_status(argv, root)
+
+
+def run_coverage(root: Path, ninja: str) -> int:
+    cflags = coverage_flags()
+    cppflags = [*COVERAGE_DEFINES, "-Ilib", *env_tokens("CPPFLAGS")]
+    ldflags = env_tokens("LDFLAGS")
+    tmp_root = test_tmpdir()
+    groups = relocate_groups(
+        tuple(group for group in discover_test_groups(root) if group.key[0] == "unit"),
+        COVERAGE_BIN_DIR,
+        COVERAGE_BUILD_DIR,
+    )
+    write_ninja(
+        root,
+        compiler_tokens(),
+        (),
+        cflags,
+        cppflags,
+        ldflags,
+        tmp_root,
+        ninja_name=COVERAGE_NINJA,
+        groups=groups,
+        production=False,
+        write_db=False,
+    )
+    shutil.rmtree(root / COVERAGE_BUILD_DIR, ignore_errors=True)
+    shutil.rmtree(root / COVERAGE_BIN_DIR, ignore_errors=True)
+    code = run_ninja(root, ninja, "test-binaries", COVERAGE_NINJA)
+    if code != 0:
+        return code
+    for group in groups:
+        binary = str(group.binary)
+        print(f"=== {binary} ===", flush=True)
+        code, _, _ = run_binary(root, binary)
+        if code != 0:
+            print(f"build.py: {binary} failed with exit code {code}", file=sys.stderr)
+            return code
+    cleanup_test_tmpdir(tmp_root)
+    return gcovr_report(root)
 
 
 def spec_check(root: Path) -> int:
@@ -751,6 +887,13 @@ def main(argv: Sequence[str]) -> int:
             return 0
         if command == "uninstall":
             return uninstall()
+        if command == "coverage":
+            ensure_config(root)
+            ninja = shutil.which("ninja")
+            if ninja is None:
+                print("build.py: ninja not found in PATH", file=sys.stderr)
+                return 1
+            return run_coverage(root, ninja)
         if command not in NINJA_COMMANDS:
             print(f"build.py: unknown command: {command}", file=sys.stderr)
             print(USAGE, file=sys.stderr)
@@ -783,11 +926,16 @@ def main(argv: Sequence[str]) -> int:
         if command == "all":
             return run_ninja(root, ninja, "all")
         if command == "clean":
-            return run_ninja(root, ninja, "clean")
+            code = run_ninja(root, ninja, "clean")
+            if code == 0:
+                shutil.rmtree(root / ".test", ignore_errors=True)
+            return code
         if command == "distclean":
             code = run_ninja(root, ninja, "distclean")
             if code != 0:
                 return code
+            shutil.rmtree(root / ".test", ignore_errors=True)
+            shutil.rmtree(root / ".coverage", ignore_errors=True)
             (root / ".ninja_log").unlink(missing_ok=True)
             (root / ".ninja_deps").unlink(missing_ok=True)
             return 0

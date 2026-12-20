@@ -31,6 +31,25 @@
 #	pragma GCC diagnostic ignored "-Wunused-function"
 #	pragma GCC diagnostic ignored "-Wunused-variable"
 #endif
+#if NVSPEED_TEST_GCOV
+/* Forked children leave through _Exit/_exit, which skip atexit: flush gcov
+ * counters explicitly so coverage of child-only error paths is recorded. */
+void __gcov_dump(void);
+static void
+test_gcov__Exit(int code)
+{
+	__gcov_dump();
+	_Exit(code);
+}
+static void
+test_gcov__exit(int code)
+{
+	__gcov_dump();
+	_exit(code);
+}
+#	define _Exit test_gcov__Exit
+#	define _exit test_gcov__exit
+#endif
 #define NVSPEED_TEST_PRODUCTION_MAIN NVSPEED_FIXTURE_PASTE(spec_main_nvspeed_, NVSPEED_TEST_MAIN)
 #define main NVSPEED_TEST_PRODUCTION_MAIN
 #include "../../nvspeed.c"

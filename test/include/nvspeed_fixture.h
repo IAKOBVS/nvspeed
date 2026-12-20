@@ -30,6 +30,16 @@
 #define NVML_HEADER "test/include/fake_nvml.h"
 #undef NVSPEED_PATH
 #define NVSPEED_PATH NVSPEED_TEST_TMPDIR "/nvspeed-it"
+#ifdef NVSPEED_TEST_LONG_PATH
+/* Exceed BFS_PATH_MAX so bfs_writer_open() reports -ENAMETOOLONG. */
+#	define NVSPEED_TEST_LONG_SEG "0123456789abcdef0123456789abcdef"
+#	define NVSPEED_TEST_LONG_COMP \
+		NVSPEED_TEST_LONG_SEG NVSPEED_TEST_LONG_SEG NVSPEED_TEST_LONG_SEG \
+		NVSPEED_TEST_LONG_SEG NVSPEED_TEST_LONG_SEG NVSPEED_TEST_LONG_SEG \
+		NVSPEED_TEST_LONG_SEG NVSPEED_TEST_LONG_SEG
+#	undef NVSPEED_PATH
+#	define NVSPEED_PATH NVSPEED_TEST_TMPDIR "/" NVSPEED_TEST_LONG_COMP
+#endif
 
 #define NVSPEED_FIXTURE_PASTE_(a, b) a##b
 #define NVSPEED_FIXTURE_PASTE(a, b) NVSPEED_FIXTURE_PASTE_(a, b)
@@ -45,6 +55,8 @@ static ssize_t (*const sys_write_fn)(int, const void *, size_t) = write;
 static ssize_t (*const sys_pwrite_fn)(int, const void *, size_t, off_t) = pwrite;
 static int (*const sys_close_fn)(int) = close;
 static int (*const sys_chmod_real_fn)(const char *, mode_t) = chmod;
+static void (*(*const sys_signal_fn)(int, void (*)(int)))(int) = signal;
+static void *(*const sys_calloc_fn)(size_t, size_t) = calloc;
 
 static int test_chmod_fail;
 static int test_chmod_skip;
@@ -59,9 +71,29 @@ static unsigned int test_ftruncate_calls;
 static unsigned int test_write_calls;
 static unsigned int test_pwrite_calls;
 static unsigned int test_close_calls;
+static int test_signal_fail_at;
+static unsigned int test_signal_calls;
+static int test_calloc_fail;
 static char test_chmod_last[256];
 static char test_last_written[64];
 static size_t test_last_written_len;
+
+static void
+(*test_signal(int signum, void (*handler)(int)))(int)
+{
+	++test_signal_calls;
+	if (test_signal_fail_at && test_signal_calls == (unsigned int)test_signal_fail_at)
+		return SIG_ERR;
+	return sys_signal_fn(signum, handler);
+}
+
+static void *
+test_calloc(size_t count, size_t size)
+{
+	if (test_calloc_fail)
+		return NULL;
+	return sys_calloc_fn(count, size);
+}
 
 static int
 test_chmod(const char *path, mode_t mode)
@@ -135,10 +167,33 @@ test_close(int fd)
 #define write test_write
 #define pwrite test_pwrite
 #define close test_close
+#define signal test_signal
+#define calloc test_calloc
+#if NVSPEED_TEST_GCOV
+/* Forked children leave through _Exit/_exit, which skip atexit: flush gcov
+ * counters explicitly so coverage of child-only error paths is recorded. */
+void __gcov_dump(void);
+static void
+test_gcov__Exit(int code)
+{
+	__gcov_dump();
+	_Exit(code);
+}
+static void
+test_gcov__exit(int code)
+{
+	__gcov_dump();
+	_exit(code);
+}
+#	define _Exit test_gcov__Exit
+#	define _exit test_gcov__exit
+#endif
 #define NVSPEED_TEST_PRODUCTION_MAIN NVSPEED_FIXTURE_PASTE(spec_main_nvspeed_, NVSPEED_TEST_MAIN)
 #define main NVSPEED_TEST_PRODUCTION_MAIN
 #include "../../nvspeed.c"
 #undef main
+#undef calloc
+#undef signal
 #undef close
 #undef pwrite
 #undef write
@@ -229,6 +284,9 @@ test_reset_all(void)
 	test_write_fail = 0;
 	test_pwrite_fail = 0;
 	test_close_fail = 0;
+	test_signal_fail_at = 0;
+	test_signal_calls = 0;
+	test_calloc_fail = 0;
 	test_write_max = 0;
 	test_pwrite_max = 0;
 	test_chmod_calls = 0;
