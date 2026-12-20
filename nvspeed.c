@@ -688,8 +688,10 @@ nv_mainloop(void)
 	}
 	global_fd_temp = nv_temp_init();
 #endif
+#if NVSPEED_PRINT_TEMP
 	/* Sentinel: the first sample is always published, even 0 degrees C. */
 	unsigned int last_max = (unsigned int)-1;
+#endif
 	unsigned int speed;
 	unsigned int temp;
 	for (; !nv_quit; ) {
@@ -717,11 +719,8 @@ nv_mainloop(void)
 			}
 		}
 #if NVSPEED_TEMP_BFS
-		/* Publish to the shared counter, if temp has changed. */
-		if (max != last_max) {
-			nv_temp_bfs_write(max);
-			last_max = max;
-		}
+		/* Publish every loop: the bumped seq is the writer heartbeat. */
+		nv_temp_bfs_write(max);
 #elif NVSPEED_PRINT_TEMP
 		/* Write to tmpfs, if temp has changed */
 		if (max != last_max) {

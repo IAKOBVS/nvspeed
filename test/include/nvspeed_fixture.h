@@ -196,14 +196,21 @@ test_close_temp_writers(void)
 
 #if NVSPEED_TEMP_BFS
 static int
-test_bfs_read(int64_t *out)
+test_bfs_read_seq(int64_t *out, uint64_t *seq)
 {
-	bfs_reader_ty reader;
+	bfs_reader_ty reader = {0};
 	if (bfs_reader_open(&reader, NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS))
 		return -1;
-	int rc = bfs_read_weak(&reader, out) ? 0 : -1;
+	int rc = bfs_read_weak_seq(&reader, out, seq) ? 0 : -1;
 	bfs_reader_close(&reader);
 	return rc;
+}
+
+static int
+test_bfs_read(int64_t *out)
+{
+	uint64_t seq;
+	return test_bfs_read_seq(out, &seq);
 }
 #endif
 

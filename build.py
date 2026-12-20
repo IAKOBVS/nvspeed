@@ -41,7 +41,7 @@ GROUP_EXTRA_FLAGS: Final[dict[tuple[str, ...], tuple[str, ...]]] = {
 TEST_HEADERS: Final[tuple[str, ...]] = (
     "config.h",
     "macros.h",
-    "../binaryfs/binaryfs.h",
+    "lib/binaryfs.h",
     "nvspeed.c",
     "nvspeed-print.c",
     "test/include/test.h",
@@ -415,7 +415,7 @@ def build_flags(selected_profile: str) -> tuple[list[str], list[str], list[str]]
         cflags.extend(BASE_CFLAGS)
     else:
         cflags.extend(flag for flag in BASE_CFLAGS if flag not in DEV_DROP_FLAGS)
-    return cflags, ["-I../binaryfs", *env_tokens("CPPFLAGS")], env_tokens("LDFLAGS")
+    return cflags, ["-Ilib", *env_tokens("CPPFLAGS")], env_tokens("LDFLAGS")
 
 
 def ensure_config(root: Path) -> None:
@@ -426,6 +426,18 @@ def ensure_config(root: Path) -> None:
     if not source.is_file():
         raise FileNotFoundError(f"missing {source}")
     shutil.copyfile(source, config)
+
+
+def write_compdb(root: Path) -> None:
+    """Export ninja's compile database for clangd/LSP."""
+    result = subprocess.run(
+        ("ninja", "-t", "compdb", "cc", "cctest"),
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    (root / "compile_commands.json").write_text(result.stdout, encoding="utf-8")
 
 
 def write_ninja(
@@ -470,7 +482,7 @@ def write_ninja(
         "  command = rm -f $files",
         "  description = CLEAN $out",
         "",
-        "build nvspeed.o: cc nvspeed.c | config.h macros.h ../binaryfs/binaryfs.h",
+        "build nvspeed.o: cc nvspeed.c | config.h macros.h lib/binaryfs.h",
         "  src = nvspeed.c",
         "build nvspeed: link nvspeed.o",
         "build nvspeed-print.o: cc nvspeed-print.c | config.h macros.h",
@@ -527,6 +539,7 @@ def write_ninja(
     path = root / "build.ninja"
     if not path.exists() or path.read_text(encoding="utf-8") != content:
         path.write_text(content, encoding="utf-8")
+    write_compdb(root)
 
 
 def run_status(argv: Sequence[str], root: Path) -> int:

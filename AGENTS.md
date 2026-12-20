@@ -35,6 +35,8 @@ The daemon publishes the current GPU temperature (max across all devices) every
 `../binaryfs/binaryfs.h` by default: an `int64_t` in **whole degrees Celsius**
 in the mmap'd counter `/tmp/nvspeed/temp.bfs` (`NVSPEED_TEMP_BFS 1`). Readers use
 `bfs_read_weak()`, which is non-blocking and returns the last published value.
+Every loop publishes (even an unchanged temperature), bumping an atomic `seq`
+so readers can detect a dead or hung writer.
 
 The legacy text backend (`NVSPEED_PRINT_TEMP`) is kept: it writes
 **millidegrees Celsius** (e.g. `45000\n`) to `/tmp/nvspeed/temp`

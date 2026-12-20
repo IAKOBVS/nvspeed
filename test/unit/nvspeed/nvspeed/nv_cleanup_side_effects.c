@@ -13,7 +13,7 @@ test_spec_nv_cleanup_side_effects(void)
 	test_write_file(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, "55000\n");
 #if NVSPEED_TEMP_BFS
 	{
-		bfs_writer_ty writer;
+		bfs_writer_ty writer = {0};
 		T_ASSERT_EQ(bfs_writer_open(&writer, NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS), 0);
 		T_ASSERT_EQ(bfs_write(&writer, 55), 0);
 		bfs_writer_close(&writer);
