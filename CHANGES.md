@@ -1,5 +1,43 @@
 # Changelog
 
+## 2026-12-21 23:58 WIB
+
+### Unit tests for zero-device mainloop and CRLF curve name
+
+- **`test/unit/nvspeed/nvspeed/nv_mainloop_zero_devices.c`**: with
+  `nv_device_count = 0` and `nv = NULL`, one `nv_mainloop` iteration makes no
+  NVML temperature/fan calls, publishes BFS value 0 and bumps `seq` once. A
+  repeating `SIGALRM` timer sets `nv_quit` during the first (lengthened)
+  sleep so exactly one iteration runs.
+- **`test/unit/nvspeed-print/nvspeed-print/find_curve_crlf.c`**: a curve file
+  containing `medium\r\n` falls back to `FAN_CURVE_DEFAULT` because only the
+  trailing `\n` is stripped, leaving the unknown name `medium\r`.
+
+Test-only change: no production source, header, config or existing test was
+modified.
+
+## 2026-12-21 23:41 WIB
+
+### Standalone reproductions for bug findings (test-only)
+
+- **`test/reproduce/f1-stale-lock/`**: SIGKILLed daemon leaves the empty
+  `O_EXCL` lock; the next start exits 1 with "another instance is already
+  running" until the file is removed.
+- **`test/reproduce/f5-negative-temp/`**: NVML reporting -1 C is cast to
+  `UINT_MAX`, selects the hottest curve (100% fan) and publishes 4294967295
+  through binaryfs.
+- **`test/reproduce/f6-custom-default-curve/`**: a custom
+  `FAN_CURVE_DEFAULT` writes no curve file, then `chmod` fails and `nv_exit`
+  terminates; assert builds abort at `nvspeed.c:937` first.
+- **`test/reproduce/f16-double-cleanup/`**: a second `nv_cleanup()` calls
+  `nvmlShutdown()` a second time because `nv_inited` is never cleared.
+
+Each directory has its own `README.md` with the exact build/run command,
+observed output, root-cause analysis, reproducibility and fix direction. The
+repros are standalone and are not wired into the default suite; binaries are
+built outside the repo. No production source, header, config or existing test
+was changed.
+
 ## 2026-12-21 15:32 WIB
 
 ### Integration coverage: deterministic children and new error-path tests
