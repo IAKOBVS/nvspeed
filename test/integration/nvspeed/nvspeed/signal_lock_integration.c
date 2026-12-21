@@ -17,11 +17,12 @@ test_spec_signal_lock_integration(void)
 		if (pid == 0)
 			test_signal_child(signals[i]);
 		snprintf(path, sizeof path, "%s/%s", NVSPEED_PATH, NVSPEED_FILE_LOCK);
-		for (tries = 0; tries < 200 && access(path, F_OK) != 0; ++tries) {
+		for (tries = 0; tries < 200 && access(TEST_READY, F_OK) != 0; ++tries) {
 			struct timespec pause = {0, 10000000};
 			nanosleep(&pause, NULL);
 		}
 		T_ASSERT(tries < 200);
+		T_ASSERT(access(path, F_OK) == 0);
 		T_ASSERT_EQ(kill(pid, signals[i]), 0);
 		if (test_expect_child("signal/lock", pid, 0, NULL) != 0)
 			return 1;

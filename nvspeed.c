@@ -9,7 +9,6 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
-#include <assert.h>
 #include <errno.h>
 #include <string.h>
 #include <signal.h>
@@ -71,6 +70,8 @@ static struct timespec nv_ts = { .tv_sec = INTERVAL, .tv_nsec = 0 };
 static nvmlReturn_t
 nv_nvmlDeviceGetTemperature(nvmlDevice_t device, nvmlTemperatureSensors_t sensorType, unsigned int *temp)
 {
+	NVSPEED_ASSERT(device != NULL);
+	NVSPEED_ASSERT(temp != NULL);
 #if USE_NVML_DEVICEGETTEMPERATUREV
 	nvmlTemperature_t tmp;
 	tmp.sensorType = sensorType;
@@ -318,6 +319,7 @@ nv_cleanup(void)
 	}
 	free(nv);
 	nv = NULL;
+	NVSPEED_ASSERT(nv == NULL);
 }
 
 /**
@@ -427,31 +429,39 @@ nv_sig_setup(void)
 static int
 nv_init(void)
 {
+	NVSPEED_ASSERT(nv == NULL);
+	NVSPEED_ASSERT(nv_temptospeed != NULL);
 	nv_sig_setup();
 	nv_ret = nvmlInit();
 	if (nv_ret != NVML_SUCCESS)
 		DIE_GRACEFUL(nv_ret);
 	nv_inited = 1;
+	NVSPEED_ASSERT(nv_inited == 1);
 	nv_ret = nvmlDeviceGetCount(&nv_device_count);
 	if (nv_ret != NVML_SUCCESS)
 		DIE_GRACEFUL(nv_ret);
 	nv = calloc(nv_device_count, sizeof(*nv));
 	if (nv == NULL)
 		DIE_GRACEFUL(nv_ret);
+	NVSPEED_ASSERT(nv != NULL);
 	for (unsigned int i = 0; i < nv_device_count; ++i) {
+		NVSPEED_ASSERT(i < nv_device_count);
 		nv_ret = nvmlDeviceGetHandleByIndex(i, &nv[i].device);
 		if (nv_ret != NVML_SUCCESS)
 			DIE_GRACEFUL(nv_ret);
+		NVSPEED_ASSERT(nv[i].device != NULL);
 		unsigned int min;
 		unsigned int max;
 		nv_ret = nvmlDeviceGetMinMaxFanSpeed(nv[i].device, &min, &max);
 		if (nv_ret != NVML_SUCCESS)
 			DIE_GRACEFUL(nv_ret);
+		NVSPEED_ASSERT(min <= max);
 		DBG(fprintf(stderr, "Min speed for GPU%d: %d\n", i, min));
 		DBG(fprintf(stderr, "Max speed for GPU%d: %d\n", i, max));
 		nv_ret = nvmlDeviceGetFanSpeed(nv[i].device, &(nv[i].speed_last));
 		if (nv_ret != NVML_SUCCESS)
 			DIE_GRACEFUL(nv_ret);
+		NVSPEED_ASSERT(nv[i].speed_last <= 100);
 		/* Avoid underflow */
 		if (unlikely(STEPDOWN_MAX > nv_temptospeed[0])) {
 			fprintf(stderr, "STEPDOWN_MAX (%d) is greater than the minimum fan speed (%d).\n", STEPDOWN_MAX, nv_temptospeed[0]);
@@ -461,6 +471,7 @@ nv_init(void)
 		if (nv_ret != NVML_SUCCESS)
 			DIE_GRACEFUL(nv_ret);
 	}
+	NVSPEED_ASSERT(nv != NULL || nv_device_count == 0);
 	return 0;
 }
 
@@ -489,7 +500,12 @@ nv_step(unsigned int speed, unsigned int last_speed)
 {
 	/* Ramp down slower, STEPDOWN_MAX per update at maximum. */
 	unsigned int low = (last_speed > STEPDOWN_MAX) ? last_speed - STEPDOWN_MAX : 0;
-	return (speed > low) ? speed : low;
+	unsigned int next = (speed > low) ? speed : low;
+	NVSPEED_ASSERT(low <= last_speed);
+	NVSPEED_ASSERT(next >= speed);
+	NVSPEED_ASSERT(next >= low);
+	NVSPEED_ASSERT(next == speed || next == low);
+	return next;
 }
 
 #if NVSPEED_PRINT_TEMP
@@ -517,17 +533,22 @@ nv_step(unsigned int speed, unsigned int last_speed)
 static ATTR_INLINE char *
 c_utoa_lt3_p(unsigned int num, char *buf)
 {
+	NVSPEED_ASSERT(buf != NULL);
+	NVSPEED_ASSERT(num <= 999);
 	if (likely((unsigned int)(num - 10) < 90)) {
+		NVSPEED_ASSERT(num >= 10 && num <= 99);
 		*(buf + 0) = (num / 10) + '0';
 		*(buf + 1) = (num % 10) + '0';
 		return buf + 2;
 	}
 	if (num > 99) {
+		NVSPEED_ASSERT(num >= 100 && num <= 999);
 		*(buf + 0) = (num / 100) + '0';
 		*(buf + 1) = ((num / 10) % 10) + '0';
 		*(buf + 2) = (num % 10) + '0';
 		return buf + 3;
 	}
+	NVSPEED_ASSERT(num < 10);
 	*(buf + 0) = num + '0';
 	return buf + 1;
 }
@@ -555,10 +576,12 @@ nv_temp_init(void)
 {
 	int fd = open(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, O_CREAT | O_WRONLY,
 	              S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+	NVSPEED_ASSERT(fd >= -1);
 	if (unlikely(fd < 0)) {
 		DIE_GRACEFUL(nv_ret);
 		return -1;
 	}
+	NVSPEED_ASSERT(fd >= 0);
 	if (unlikely(chmod(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) == -1)) {
 		fprintf(stderr, "nvspeed: can't chmod %s.\n", NVSPEED_PATH "/" NVSPEED_FILE_TEMP);
 		DIE_GRACEFUL(nv_ret);
@@ -591,27 +614,35 @@ nv_temp_init(void)
 static int
 nv_temp_write(int fd, unsigned int temp, unsigned int *old_temp_len)
 {
+	NVSPEED_ASSERT(fd >= 0);
+	NVSPEED_ASSERT(old_temp_len != NULL);
+	NVSPEED_ASSERT(temp <= 999);
 	char buf[8];
 	unsigned int size = c_utoa_lt3_p(temp, buf) - buf;
 	unsigned int written = 0;
 	/* Print milidegrees, like sysfs. */
 	memcpy(buf + size, "000\n", 4);
 	size += 4;
+	NVSPEED_ASSERT(size <= sizeof buf);
 	if (unlikely(size != *old_temp_len)) {
 		if (unlikely(ftruncate(fd, size) == -1)) {
 			DIE_GRACEFUL(nv_ret);
 			return -1;
 		}
 		*old_temp_len = size;
+		NVSPEED_ASSERT(*old_temp_len == size);
 	}
 	while (written < size) {
+		NVSPEED_ASSERT(written < size);
 		ssize_t write_sz = pwrite(fd, buf + written, size - written, (off_t)written);
 		if (unlikely(write_sz <= 0)) {
 			DIE_GRACEFUL(nv_ret);
 			return -1;
 		}
+		NVSPEED_ASSERT((unsigned int)write_sz <= size - written);
 		written += (unsigned int)write_sz;
 	}
+	NVSPEED_ASSERT(written == size);
 	return 0;
 }
 #endif /* NVSPEED_PRINT_TEMP */
@@ -646,6 +677,7 @@ nv_temp_bfs_write(unsigned int temp)
 		DIE_GRACEFUL(NVML_ERROR_UNKNOWN);
 		return -1;
 	}
+	NVSPEED_ASSERT(rc == 0);
 	return 0;
 }
 #endif /* NVSPEED_TEMP_BFS */
@@ -672,6 +704,9 @@ nv_temp_bfs_write(unsigned int temp)
 static void
 nv_mainloop(void)
 {
+	NVSPEED_ASSERT(nv_temptospeed != NULL);
+	NVSPEED_ASSERT(NVSPEED_CURVE_LEN > 0);
+	NVSPEED_ASSERT(nv_device_count == 0 || nv != NULL);
 #if NVSPEED_TEMP_BFS
 	int bfs_rc;
 	/* Release the previous mapping so a repeated call does not leak it. */
@@ -697,21 +732,28 @@ nv_mainloop(void)
 	for (; !nv_quit; ) {
 		unsigned int max = 0;
 		for (unsigned int i = 0; i < nv_device_count; ++i) {
+			NVSPEED_ASSERT(i < nv_device_count);
 			nv_ret = nv_nvmlDeviceGetTemperature(nv[i].device, NVML_TEMPERATURE_GPU, &temp);
 			if (unlikely(nv_ret != NVML_SUCCESS))
 				DIE_GRACEFUL(nv_ret);
+			NVSPEED_ASSERT(nv_ret == NVML_SUCCESS);
 			if (temp > max)
 				max = temp;
+			NVSPEED_ASSERT(max >= temp);
 			DBG(fprintf(stderr, "%s:%d:%s: getting temp for GPU%d: %d.\n", __FILE__, __LINE__, ASSERT_FUNC, i, temp));
 			/* Clamp out-of-range readings to the hottest curve entry. */
-			speed = nv_temptospeed[temp < NVSPEED_CURVE_LEN ? temp : NVSPEED_CURVE_LEN - 1];
+			unsigned int curve_index = temp < NVSPEED_CURVE_LEN ? temp : NVSPEED_CURVE_LEN - 1;
+			NVSPEED_ASSERT(curve_index < NVSPEED_CURVE_LEN);
+			speed = nv_temptospeed[curve_index];
 			DBG(fprintf(stderr, "%s:%d:%s: getting speed for GPU%d: %d.\n", __FILE__, __LINE__, ASSERT_FUNC, i, speed));
 			speed = nv_step(speed, nv[i].speed_last);
 			/* Avoid updating if speed has not changed. */
 			if (speed == nv[i].speed_last)
 				continue;
 			nv[i].speed_last = speed;
+			NVSPEED_ASSERT(nv[i].speed_last == speed);
 			for (unsigned int j = 0; j < nv[i].num_fans; ++j) {
+				NVSPEED_ASSERT(j < nv[i].num_fans);
 				DBG(fprintf(stderr, "%s:%d:%s: setting speed %d to fan%d of GPU%d.\n", __FILE__, __LINE__, ASSERT_FUNC, speed, j, i));
 				nv_ret = nvmlDeviceSetFanSpeed_v2(nv[i].device, j, (unsigned int)speed);
 				if (unlikely(nv_ret != NVML_SUCCESS))
@@ -757,18 +799,25 @@ nv_mainloop(void)
 static int
 nv_puts_len(const char *filename, int oflag, const char *buf, unsigned int len)
 {
+	NVSPEED_ASSERT(filename != NULL);
+	NVSPEED_ASSERT(buf != NULL || len == 0);
 	int fd = open(filename, O_WRONLY | oflag, S_IRUSR | S_IWUSR);
+	NVSPEED_ASSERT(fd >= -1);
 	unsigned int written = 0;
 	if (unlikely(fd == -1))
 		return -1;
+	NVSPEED_ASSERT(fd >= 0);
 	while (written < len) {
+		NVSPEED_ASSERT(written < len);
 		int write_sz = write(fd, buf + written, len - written);
 		if (unlikely(write_sz <= 0)) {
 			close(fd);
 			return -1;
 		}
+		NVSPEED_ASSERT((unsigned int)write_sz <= len - written);
 		written += (unsigned int)write_sz;
 	}
+	NVSPEED_ASSERT(written == len);
 	if (unlikely(close(fd) == -1))
 		return -1;
 	return 0;
@@ -795,6 +844,7 @@ nv_puts_len(const char *filename, int oflag, const char *buf, unsigned int len)
 static void
 nv_mode_setup(void)
 {
+	NVSPEED_ASSERT(nv_temptospeed != NULL);
 	if (mkdir(NVSPEED_PATH, 0777) != 0 && errno != EEXIST) {
 		fprintf(stderr, "nvspeed: can't mkdir %s: ", NVSPEED_PATH);
 		perror("");
@@ -865,10 +915,13 @@ static const char *usage = "Usage: nvspeed [OPTIONS]...\n"
 int
 main(int argc, char **argv)
 {
+	NVSPEED_ASSERT(argc >= 0);
+	NVSPEED_ASSERT(argv != NULL);
 	if (argc > 2) {
 		fprintf(stderr, "%s", usage);
 		exit(EXIT_FAILURE);
 	}
+	NVSPEED_ASSERT(argc <= 2);
 	if (argc == 2) {
 		if (!strcmp(argv[1], "--medium")) {
 			printf("nvspeed: using medium fan speed.\n");
@@ -881,6 +934,7 @@ main(int argc, char **argv)
 			exit(EXIT_FAILURE);
 		}
 	}
+	NVSPEED_ASSERT(nv_temptospeed == nv_table_temptospeed_med || nv_temptospeed == nv_table_temptospeed_high);
 	nv_mode_setup();
 	if (unlikely(nv_init() != 0))
 		DIE_GRACEFUL(nv_ret);

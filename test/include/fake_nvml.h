@@ -59,6 +59,9 @@ struct nvml_fake_state {
 	int fail_temp_v;
 	int fail_set_speed;
 	int fail_set_policy;
+	int null_handle;
+	unsigned int min_speed;
+	unsigned int max_speed;
 	unsigned int fail_handle_after;
 	unsigned int fail_temp_after;
 	unsigned int fail_temp_v_after;
@@ -105,6 +108,8 @@ nvml_fake_reset(void)
 	nvml_fake.device_count = 1;
 	nvml_fake.num_fans[0] = 1;
 	nvml_fake.fan_last[0] = 33;
+	nvml_fake.min_speed = 33;
+	nvml_fake.max_speed = 100;
 }
 
 static NVML_FAKE_UNUSED nvmlReturn_t
@@ -139,7 +144,7 @@ nvmlDeviceGetHandleByIndex(unsigned int index, nvmlDevice_t *device)
 	    (nvml_fake.fail_handle_after && nvml_fake.handle_calls > nvml_fake.fail_handle_after) ||
 	    index >= NVML_FAKE_MAX_DEVICES)
 		return NVML_ERROR_UNKNOWN;
-	*device = nvml_fake_handle(index);
+	*device = nvml_fake.null_handle ? NULL : nvml_fake_handle(index);
 	return NVML_SUCCESS;
 }
 
@@ -150,8 +155,8 @@ nvmlDeviceGetMinMaxFanSpeed(nvmlDevice_t device, unsigned int *min, unsigned int
 	++nvml_fake.minmax_calls;
 	if (nvml_fake.fail_minmax)
 		return NVML_ERROR_UNKNOWN;
-	*min = 33;
-	*max = 100;
+	*min = nvml_fake.min_speed;
+	*max = nvml_fake.max_speed;
 	return NVML_SUCCESS;
 }
 

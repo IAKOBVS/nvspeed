@@ -1,5 +1,117 @@
 # Changelog
 
+## 2026-12-21 15:32 WIB
+
+### Integration coverage: deterministic children and new error-path tests
+
+- **`test/integration/nvspeed/nvspeed/main_failure_modes.c`**: case 6 now
+  fails both temperature APIs (`fail_temp` and `fail_temp_v`). With the V API
+  enabled the old case read a valid temperature and looped forever, so the
+  coverage run could never finish.
+- **`test/include/nvspeed_fixture.h`**, **`test/integration/nvspeed/nvspeed/signal_lock_integration.c`**,
+  **`build.py`**: the signal/lock child creates a `nvspeed-ready` marker after
+  installing its handlers; the parent waits for that marker instead of just the
+  lock file. Signalling in the old window could be lost (SIGINT is inherited
+  ignored), leaving the child spinning. `build.py` also cleans up the marker.
+- **`test/integration/nvspeed/nvspeed/main_error_paths.c`**: new integration
+  contracts for high-curve write failure, chmod and mkdir failures, each
+  `nv_init` NVML failure, the STEPDOWN_MAX guard, binaryfs publish failure,
+  fan-policy restore failure, cleanup without devices, `nv_puts_len`
+  write/close failures, and `nv_sig_setup` failures.
+- **`test/integration/nvspeed-print/nvspeed-print/main_print_error_paths.c`**:
+  new contracts for curve read/close failures through the real entry point and
+  for every `print_table` marker width.
+
+Measured with `python3 build.py coverage` (production sources only):
+integration lines 88.2% -> 98.1%, branches 67.6% -> 77.1%; unit stays 98.1%
+lines / 86.0% branches (remaining unit branches are unreachable asserts).
+Overall 98.1% lines / 86.0% branches.
+
+## 2026-12-20 23:21 WIB
+
+### NVSPEED_ASSERT gated only by ENABLE_ASSERTS
+
+- **`macros.h`**: `NVSPEED_ASSERT(cond)` now expands to `assert(cond)` when
+  `ENABLE_ASSERTS` is defined and to `((void)0)` otherwise. The wrapper no
+  longer consults `NDEBUG`; the opt-in test macro is the only gate, so
+  `-DENABLE_ASSERTS -DNDEBUG` is no longer a special case.
+- **`build.py`**: Removed `-DNDEBUG` from the `release` profile compile flags.
+  Release stays assert-free because it does not define `ENABLE_ASSERTS`; the
+  `dev` profile and all test/coverage/sanitizer compilations still append
+  `-DENABLE_ASSERTS`. No `-UNDEBUG` is used.
+
+Verified with a preprocess probe: no defines gives `((void)0)`, while
+`-DENABLE_ASSERTS` expands the real `assert`. `nm` shows no `__assert_fail` in
+the release `nvspeed` binary and a reference in the test objects.
+
+## 2026-12-20 23:06 WIB
+
+### Opt-in debug asserts (`ENABLE_ASSERTS`)
+
+- **`macros.h`**: `NVSPEED_ASSERT(cond)` is now disabled by default. It expands
+  to `assert(cond)` only when the test-mode macro `ENABLE_ASSERTS` is defined
+  and `NDEBUG` is not; otherwise it expands to `((void)0)` without evaluating
+  `cond`. Release stays assert-free because it always defines `NDEBUG`.
+- **`build.py`**: The `release` profile still appends `-DNDEBUG`; the `dev`
+  profile appends `-DENABLE_ASSERTS`. Test compilations drop any inherited
+  `-DNDEBUG` and append `-DENABLE_ASSERTS` instead of the old `-UNDEBUG`, so
+  test, coverage and sanitizer builds opt in explicitly. Added the missing
+  `spec_macro_NVSPEED_ASSERT` coverage mapping.
+- **`test/unit/macros/macros/macros_assert_gating.c`**: New contract that
+  refuses to compile unless the test build defines `ENABLE_ASSERTS` and leaves
+  `NDEBUG` undefined, then proves with a volatile counter that
+  `NVSPEED_ASSERT` evaluates its condition exactly once.
+
+Verified: `build.py test` passes (6 binaries, 75 ok, 6 PASS). `nm` shows no
+`__assert_fail` in the release `nvspeed` binary, while test objects (including
+`macros_assert_gating.o`) reference it. Preprocessing a probe gives `((void)0)`
+with no defines, `-DNDEBUG`, or `-DENABLE_ASSERTS -DNDEBUG`, and the real
+`assert` expansion only with `-DENABLE_ASSERTS` alone.
+
+## 2026-12-20 22:29 WIB
+
+### NVSPEED_ASSERT wrapper
+
+- **`macros.h`**: Added `NVSPEED_ASSERT(cond)`. With `NDEBUG` it expands to
+  `((void)0)` and does not evaluate `cond`; otherwise it delegates to
+  `assert(cond)`, which evaluates `cond` once and prints
+  file:line:function plus the failed expression to stderr before aborting.
+  Callers must keep `cond` free of side effects.
+- **`nvspeed.c`**: Converted all 53 bare `assert()` call sites to
+  `NVSPEED_ASSERT()` and dropped the now-redundant `<assert.h>` include
+  (`macros.h` provides it). `assert()` now appears only in the wrapper.
+
+NDEBUG wiring in `build.py` is unchanged: release stays assert-free and
+test/dev compilations stay assert-enabled. Verified with `nm`: the release
+`nvspeed` binary has no `__assert_fail`, while a test object and binary do.
+`build.py test`: 6 binaries, 74 ok, 6 PASS. No assertions fired.
+
+## 2026-12-20 21:47 WIB
+
+### Debug asserts and release NDEBUG
+
+- **`nvspeed.c`**: Added 53 `assert()` contracts in production paths:
+  `nv_nvmlDeviceGetTemperature` (non-NULL device/temp), `nv_init` (uninitialised
+  globals, device handle, `min <= max`, fan-speed range, loop bounds),
+  `nv_step` (exact ramp result), `c_utoa_lt3_p` (buffer and 0-999 range),
+  `nv_temp_init`/`nv_temp_write` (fd, buffer, size and short-write bounds),
+  `nv_temp_bfs_write`, `nv_mainloop` (curve pointer, max-temperature and curve
+  index invariants, loop bounds), `nv_puts_len`, `nv_mode_setup`, `main`, and
+  the `nv_cleanup` postcondition. None has side effects.
+- **`build.py`**: The `release` profile now appends `-DNDEBUG`; the `dev`
+  profile does not. Test compilations append `-UNDEBUG` after the profile
+  flags, so asserts stay enabled in `build.py test` even under the default
+  release profile. Coverage/sanitizer flag sets are unchanged and keep
+  asserts enabled.
+- One initial `assert(speed <= 100)` in `nv_step` fired in
+  `nv_mainloop_curve_boundaries`, which deliberately drives a synthetic
+  0..255 curve through the loop. It was a too-strong assert (the function
+  does not clamp speeds), not a bug; it was replaced by the exact ramp
+  invariants (`next == speed || next == low`). No real bugs were found.
+
+Verified: `build.py test` (6 binaries, 74 ok, 6 PASS), release and dev
+`build.py build` both clean; release objects have no `__assert_fail` reference.
+
 ## 2026-12-20 14:17 WIB
 
 ### Coverage command and focused unit tests

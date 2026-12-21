@@ -187,6 +187,7 @@ test_gcov__exit(int code)
 }
 #	define _Exit test_gcov__Exit
 #	define _exit test_gcov__exit
+#	include "coverage_inline.h"
 #endif
 #define NVSPEED_TEST_PRODUCTION_MAIN NVSPEED_FIXTURE_PASTE(spec_main_nvspeed_, NVSPEED_TEST_MAIN)
 #define main NVSPEED_TEST_PRODUCTION_MAIN
@@ -202,6 +203,7 @@ test_gcov__exit(int code)
 #define TEST_ERR NVSPEED_TEST_TMPDIR "/nvspeed-stderr.log"
 #define TEST_EVIDENCE NVSPEED_TEST_TMPDIR "/nvspeed-evidence"
 #define TEST_CLI_STDOUT NVSPEED_TEST_TMPDIR "/nvspeed-cli-stdout"
+#define TEST_READY NVSPEED_TEST_TMPDIR "/nvspeed-ready"
 
 static struct sigaction saved_term;
 static struct sigaction saved_int;
@@ -218,6 +220,7 @@ test_cleanup_paths(void)
 	unlink(TEST_ERR);
 	unlink(TEST_EVIDENCE);
 	unlink(TEST_CLI_STDOUT);
+	unlink(TEST_READY);
 	unlink(NVSPEED_PATH "/stderr.log");
 	unlink(NVSPEED_PATH "/evidence");
 	unlink(NVSPEED_PATH "/cli-stdout");
@@ -406,6 +409,46 @@ test_expect_child(const char *label, pid_t pid, int expected_status, const char 
 	return ok ? 0 : 1;
 }
 
+/* assert() aborts, which normally skips gcov's atexit dump. Dumping from the
+ * handler (and then letting abort re-raise) preserves coverage of the failing
+ * assert branch. */
+static void
+test_abort_dump(int signum)
+{
+	(void)signum;
+#if NVSPEED_TEST_GCOV
+	__gcov_dump();
+#endif
+}
+
+static int
+test_expect_child_abort(const char *label, pid_t pid)
+{
+	int status = 0;
+	char *err;
+	int ok = 1;
+	if (waitpid(pid, &status, 0) != pid) {
+		fprintf(stderr, "FAIL: %s: waitpid\n", label);
+		return 1;
+	}
+	if (!WIFSIGNALED(status) || WTERMSIG(status) != SIGABRT) {
+		fprintf(stderr, "FAIL: %s: status=%d signaled=%d sig=%d\n", label, status,
+		        WIFSIGNALED(status), WIFSIGNALED(status) ? WTERMSIG(status) : -1);
+		return 1;
+	}
+	err = test_read_file(TEST_ERR, NULL);
+	if (err == NULL) {
+		fprintf(stderr, "FAIL: %s: no stderr capture\n", label);
+		return 1;
+	}
+	if (strstr(err, "Assertion") == NULL) {
+		fprintf(stderr, "FAIL: %s: stderr %s\n", label, err);
+		ok = 0;
+	}
+	free(err);
+	return ok ? 0 : 1;
+}
+
 static void
 test_setup_devices(unsigned int count, const unsigned int *last, const unsigned int *fans)
 {
@@ -548,9 +591,10 @@ test_mode_setup_failure_case(int which)
 }
 
 
-static int
+static void
 test_signal_child(int signum)
 {
+	int ready_fd;
 	(void)signum;
 	test_reset_all();
 	nvml_fake_reset();
@@ -558,6 +602,13 @@ test_signal_child(int signum)
 		_exit(77);
 	nv_sig_setup();
 	nv_mode_setup();
+	/* The parent must not signal before the handlers above are installed:
+	 * a signal delivered in between is lost (SIGINT is inherited ignored),
+	 * leaving the child spinning forever. */
+	ready_fd = open(TEST_READY, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+	if (ready_fd < 0)
+		_exit(81);
+	close(ready_fd);
 	nvml_fake.device_count = 1;
 	nvml_fake.num_fans[0] = 1;
 	nv = calloc(1, sizeof(*nv));

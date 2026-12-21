@@ -12,12 +12,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Sequence, cast
 
-USAGE: Final[str] = "usage: python3 build.py {build|test|all|clean|distclean|config|install|uninstall|spec-check|coverage|help}"
+USAGE: Final[str] = "usage: python3 build.py {build|test|all|clean|distclean|config|install|uninstall|spec-check|coverage|safety|asan-ubsan|help}"
 TEST_TMP_DIRS: Final[tuple[str, ...]] = ("nvspeed-it", "nvspeed-print-it", "nvspeed-notemp")
 TEST_TMP_FILES: Final[tuple[str, ...]] = (
     "nvspeed-stderr.log",
     "nvspeed-evidence",
     "nvspeed-cli-stdout",
+    "nvspeed-ready",
     "nvspeed-print-stderr.log",
     "nvspeed-print-stdout.log",
 )
@@ -80,6 +81,20 @@ COVERAGE_FILTERS: Final[tuple[str, ...]] = ("nvspeed\\.c$", "nvspeed-print\\.c$"
 COVERAGE_BIN_DIR: Final[Path] = Path(".coverage/bin")
 COVERAGE_BUILD_DIR: Final[Path] = Path(".coverage/obj")
 COVERAGE_NINJA: Final[str] = "build-coverage.ninja"
+SAFETY_SOURCES: Final[tuple[str, ...]] = ("nvspeed.c", "nvspeed-print.c")
+SAFETY_CHECKS: Final[str] = "-*,clang-analyzer-*"
+# GCC-only flag in the compile database that clang (and thus clang-tidy) rejects.
+SAFETY_REMOVED_ARGS: Final[tuple[str, ...]] = ("-fanalyzer",)
+SANITIZER_DROP_FLAGS: Final[frozenset[str]] = frozenset({"-flto", "-fanalyzer", "-march=native"})
+SANITIZER_EXTRA_FLAGS: Final[tuple[str, ...]] = (
+    "-O1",
+    "-g",
+    "-fno-omit-frame-pointer",
+    "-fsanitize=address,undefined",
+)
+SANITIZER_BIN_DIR: Final[Path] = Path(".sanitize/bin")
+SANITIZER_BUILD_DIR: Final[Path] = Path(".sanitize/obj")
+SANITIZER_NINJA: Final[str] = "build-asan-ubsan.ninja"
 # gcovr's JSON intermediate format carries no branch numbers, so branches from
 # the same source line compiled into several translation units (every unit test
 # includes nvspeed.c) cannot be merged: each TU's copy is counted separately.
@@ -396,6 +411,7 @@ ANCHOR_COVERAGE: Final[dict[str, AnchorCoverage]] = {
     "spec_macro_S_LEN": covered("test_spec_macros_value_preserving"),
     "spec_macro_ATTR_INLINE_": exempt("compile-time keyword selection; no runtime behavior"),
     "spec_macro_ATTR_INLINE": exempt("compile-time keyword selection; no runtime behavior"),
+    "spec_macro_NVSPEED_ASSERT": covered("test_spec_macros_assert_gating"),
 }
 
 
@@ -452,6 +468,7 @@ def build_flags(selected_profile: str) -> tuple[list[str], list[str], list[str]]
         cflags.extend(BASE_CFLAGS)
     else:
         cflags.extend(flag for flag in BASE_CFLAGS if flag not in DEV_DROP_FLAGS)
+        cflags.append("-DENABLE_ASSERTS")
     return cflags, ["-Ilib", *env_tokens("CPPFLAGS")], env_tokens("LDFLAGS")
 
 
@@ -495,7 +512,10 @@ def write_ninja(
 ) -> None:
     selected = discover_test_groups(root) if groups is None else groups
     write_generated_runners(root, selected)
-    test_flags = list(cflags) + [
+    test_flags = [
+        flag for flag in cflags if not flag.startswith("-DNDEBUG")
+    ] + [
+        "-DENABLE_ASSERTS",
         f"-DNVSPEED_TEST_TMPDIR={c_string(str(tmpdir))}",
         "-Wno-analyzer-fd-leak",
         "-Wno-analyzer-malloc-leak",
@@ -675,6 +695,12 @@ def coverage_flags() -> list[str]:
     return flags
 
 
+def sanitizer_flags() -> list[str]:
+    flags = [flag for flag in BASE_CFLAGS if flag not in SANITIZER_DROP_FLAGS]
+    flags.extend(SANITIZER_EXTRA_FLAGS)
+    return flags
+
+
 def gcov_wrapper(root: Path) -> Path:
     wrapper = root / COVERAGE_BUILD_DIR / "gcov-wrapper.py"
     wrapper.parent.mkdir(parents=True, exist_ok=True)
@@ -712,7 +738,7 @@ def run_coverage(root: Path, ninja: str) -> int:
     ldflags = env_tokens("LDFLAGS")
     tmp_root = test_tmpdir()
     groups = relocate_groups(
-        tuple(group for group in discover_test_groups(root) if group.key[0] == "unit"),
+        discover_test_groups(root),
         COVERAGE_BIN_DIR,
         COVERAGE_BUILD_DIR,
     )
@@ -743,6 +769,72 @@ def run_coverage(root: Path, ninja: str) -> int:
             return code
     cleanup_test_tmpdir(tmp_root)
     return gcovr_report(root)
+
+
+def run_safety(root: Path) -> int:
+    tidy = shutil.which("clang-tidy")
+    if tidy is None:
+        print("build.py: clang-tidy not found in PATH", file=sys.stderr)
+        return 1
+    compdb = root / "compile_commands.json"
+    if shutil.which("ninja") is not None and (root / "build.ninja").exists():
+        write_compdb(root)
+    elif not compdb.exists():
+        print(
+            "build.py: compile_commands.json missing; run a build first",
+            file=sys.stderr,
+        )
+        return 1
+    return run_status(
+        [
+            tidy,
+            "-p",
+            ".",
+            f"--checks={SAFETY_CHECKS}",
+            *(f"--removed-arg={arg}" for arg in SAFETY_REMOVED_ARGS),
+            *SAFETY_SOURCES,
+        ],
+        root,
+    )
+
+
+def run_sanitizers(root: Path, ninja: str) -> int:
+    cflags = sanitizer_flags()
+    cppflags = ["-Ilib", *env_tokens("CPPFLAGS")]
+    ldflags = env_tokens("LDFLAGS")
+    tmp_root = test_tmpdir()
+    groups = relocate_groups(
+        tuple(group for group in discover_test_groups(root) if group.key[0] == "unit"),
+        SANITIZER_BIN_DIR,
+        SANITIZER_BUILD_DIR,
+    )
+    write_ninja(
+        root,
+        compiler_tokens(),
+        (),
+        cflags,
+        cppflags,
+        ldflags,
+        tmp_root,
+        ninja_name=SANITIZER_NINJA,
+        groups=groups,
+        production=False,
+        write_db=False,
+    )
+    shutil.rmtree(root / SANITIZER_BUILD_DIR, ignore_errors=True)
+    shutil.rmtree(root / SANITIZER_BIN_DIR, ignore_errors=True)
+    code = run_ninja(root, ninja, "test-binaries", SANITIZER_NINJA)
+    if code != 0:
+        return code
+    for group in groups:
+        binary = str(group.binary)
+        print(f"=== {binary} ===", flush=True)
+        code, _, _ = run_binary(root, binary)
+        if code != 0:
+            print(f"build.py: {binary} failed with exit code {code}", file=sys.stderr)
+            return code
+    cleanup_test_tmpdir(tmp_root)
+    return 0
 
 
 def spec_check(root: Path) -> int:
@@ -894,6 +986,16 @@ def main(argv: Sequence[str]) -> int:
                 print("build.py: ninja not found in PATH", file=sys.stderr)
                 return 1
             return run_coverage(root, ninja)
+        if command == "safety":
+            ensure_config(root)
+            return run_safety(root)
+        if command == "asan-ubsan":
+            ensure_config(root)
+            ninja = shutil.which("ninja")
+            if ninja is None:
+                print("build.py: ninja not found in PATH", file=sys.stderr)
+                return 1
+            return run_sanitizers(root, ninja)
         if command not in NINJA_COMMANDS:
             print(f"build.py: unknown command: {command}", file=sys.stderr)
             print(USAGE, file=sys.stderr)

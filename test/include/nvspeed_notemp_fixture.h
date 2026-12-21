@@ -49,6 +49,7 @@ test_gcov__exit(int code)
 }
 #	define _Exit test_gcov__Exit
 #	define _exit test_gcov__exit
+#	include "coverage_inline.h"
 #endif
 #define NVSPEED_TEST_PRODUCTION_MAIN NVSPEED_FIXTURE_PASTE(spec_main_nvspeed_, NVSPEED_TEST_MAIN)
 #define main NVSPEED_TEST_PRODUCTION_MAIN

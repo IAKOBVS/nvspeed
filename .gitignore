@@ -6,6 +6,7 @@ test_print
 *.o
 build.ninja
 build-coverage.ninja
+build-asan-ubsan.ninja
 .ninja_log
 .ninja_deps
 compile_commands.json
@@ -16,4 +17,5 @@ test/bin-coverage/
 test/build-coverage/
 .test/
 .coverage/
+.sanitize/
 test/gen/

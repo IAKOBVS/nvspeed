@@ -45,6 +45,36 @@
 #	endif
 
 /**
+ * @brief Assert a contract in debug builds.
+ *
+ * Evaluates cond exactly once when ENABLE_ASSERTS is defined. Asserts are off
+ * by default: release builds do not define it, and test/debug builds opt in
+ * with ENABLE_ASSERTS. Otherwise the condition is not evaluated and the
+ * expansion is ((void)0), so callers must not rely on cond for side effects.
+ *
+ * @pre cond is a scalar expression with no side effects.
+ * @param cond Contract condition expected to be true.
+ * @return void The expansion produces no value.
+ * @post Assert-enabled builds abort with file:line:function and the failed
+ *   expression on stderr when cond is false; gated-off builds have no runtime
+ *   effect.
+ * @par Side Effects:
+ *   Assert-enabled builds only: writes diagnostics to stderr and aborts on
+ *   failure.
+ * @par Threading and Reentrancy:
+ *   Inherits the behavior of cond; the macro itself keeps no state.
+ *
+ * @note Never place side effects inside cond; they disappear when asserts are
+ *   gated off.
+ * @anchor spec_macro_NVSPEED_ASSERT
+ */
+#	if defined(ENABLE_ASSERTS)
+#		define NVSPEED_ASSERT(cond) assert(cond)
+#	else
+#		define NVSPEED_ASSERT(cond) ((void)0)
+#	endif
+
+/**
  * @brief Print fatal diagnostics and terminate without cleanup.
  *
  * @pre stderr is writable; nv_ret is a valid NVML status or zero.
