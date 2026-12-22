@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-22 13:30 WIB
+
+### Release the single-instance lock after NVML teardown (AUDIT-3)
+
+- `nvspeed.c`: `nv_cleanup()` now runs `nv_mode_cleanup()` (unlink runtime
+  files, close the lock fd, rmdir) after restoring the fan policy and
+  `nvmlShutdown()`, so a second instance cannot start while the first is
+  still resetting the hardware.
+- `test/reproduce/audit-lock-release-race/` blocks the first instance inside
+  `nvmlShutdown()` and checks that a second `nv_mode_setup()` is refused.
+
 ## 2026-12-22 13:26 WIB
 
 ### Refuse a symlinked legacy temp file and fchmod the opened fd (AUDIT-2)

@@ -284,8 +284,9 @@ nv_mode_cleanup(void)
 /**
  * @brief nv_cleanup: restore NVML fan policy, shut down NVML, and release resources.
  *
- * Performs mode cleanup, restores automatic fan policy for discovered fans when
- * NVML was initialized, shuts down NVML, and frees the global device array.
+ * Restores automatic fan policy for discovered fans when NVML was
+ * initialized, shuts down NVML, performs mode cleanup, and frees the global
+ * device array. The runtime files and single-instance lock are released last.
  *
  * @pre Global NVML/device state is either uninitialized or initialized by nv_init/nv_mainloop.
  *
@@ -306,7 +307,6 @@ nv_cleanup(void)
 #if NVSPEED_TEMP_BFS
 	bfs_writer_close(&global_bfs_temp);
 #endif
-	nv_mode_cleanup();
 	if (nv_inited) {
 		if (nv) {
 			/* Restore fan control policy. */
@@ -319,6 +319,9 @@ nv_cleanup(void)
 		}
 		nvmlShutdown();
 	}
+	/* Release the runtime files and the single-instance lock last: a second
+	 * instance must not start while this one is still resetting the fans. */
+	nv_mode_cleanup();
 	free(nv);
 	nv = NULL;
 	NVSPEED_ASSERT(nv == NULL);
