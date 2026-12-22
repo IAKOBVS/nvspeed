@@ -612,7 +612,7 @@ nv_temp_init(void)
  * @param unsigned int temp Temperature in degrees Celsius.
  * @param unsigned int *old_temp_len In/out previous byte length written.
  *
- * @return int Returns 0 on success; fatal write/truncate errors terminate via DIE_GRACEFUL.
+ * @return int Returns 0 on success and -1 when a write or truncate fails (logged, non-fatal).
  * @post On success, file contains "<temp>000\n" and *old_temp_len matches written size.
  * @par Side Effects:
  *   Calls ftruncate and pwrite on the filesystem descriptor.
@@ -637,7 +637,7 @@ nv_temp_write(int fd, unsigned int temp, unsigned int *old_temp_len)
 	NVSPEED_ASSERT(size <= sizeof buf);
 	if (unlikely(size != *old_temp_len)) {
 		if (unlikely(ftruncate(fd, size) == -1)) {
-			DIE_GRACEFUL(nv_ret);
+			fprintf(stderr, "nvspeed: can't truncate temperature file: %s\n", strerror(errno));
 			return -1;
 		}
 		*old_temp_len = size;
@@ -647,7 +647,9 @@ nv_temp_write(int fd, unsigned int temp, unsigned int *old_temp_len)
 		NVSPEED_ASSERT(written < size);
 		ssize_t write_sz = pwrite(fd, buf + written, size - written, (off_t)written);
 		if (unlikely(write_sz <= 0)) {
-			DIE_GRACEFUL(nv_ret);
+			if (write_sz == 0)
+				errno = EIO;
+			fprintf(stderr, "nvspeed: can't write temperature file: %s\n", strerror(errno));
 			return -1;
 		}
 		NVSPEED_ASSERT((unsigned int)write_sz <= size - written);
@@ -685,7 +687,7 @@ nv_temp_bfs_write(unsigned int temp)
 	int rc = bfs_write(&global_bfs_temp, (int64_t)temp);
 	if (unlikely(rc)) {
 		errno = -rc;
-		DIE_GRACEFUL(NVML_ERROR_UNKNOWN);
+		fprintf(stderr, "nvspeed: can't publish temperature: %s\n", strerror(errno));
 		return -1;
 	}
 	NVSPEED_ASSERT(rc == 0);
@@ -780,11 +782,9 @@ nv_mainloop(void)
 		/* Publish every loop: the bumped seq is the writer heartbeat. */
 		nv_temp_bfs_write(max);
 #elif NVSPEED_PRINT_TEMP
-		/* Write to tmpfs, if temp has changed */
-		if (max != last_max) {
-			nv_temp_write(global_fd_temp, max, &global_temp_old_sz);
+		/* Write to tmpfs, if temp has changed; retry after a failed write. */
+		if (max != last_max && nv_temp_write(global_fd_temp, max, &global_temp_old_sz) == 0)
 			last_max = max;
-		}
 #endif
 		nanosleep(&nv_ts, NULL);
 	}

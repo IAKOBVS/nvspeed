@@ -16,7 +16,7 @@ test_spec_nv_temp_bfs_write_failure(void)
 		(void)nv_temp_bfs_write(42);
 		_exit(0);
 	}
-	return test_expect_child("nv_temp_bfs_write", pid, EXIT_FAILURE, "nvspeed:");
+	return test_expect_child("nv_temp_bfs_write", pid, EXIT_SUCCESS, "nvspeed:");
 #else
 	return 0;
 #endif

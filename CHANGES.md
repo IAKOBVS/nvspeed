@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-22 14:05 WIB
+
+### IPC temperature-write failures are non-fatal (F9)
+
+- `nvspeed.c`: `nv_temp_write()` and `nv_temp_bfs_write()` report a failed
+  write or truncate on stderr and return -1 instead of exiting through
+  `DIE_GRACEFUL`. The mainloop keeps regulating fans and retries (binaryfs
+  documents that the next `bfs_write` retries whatever failed); readers
+  already tolerate a missing or stale writer.
+- Tests that encoded the fatal contract now expect a successful exit with a
+  diagnostic: `nv_temp_bfs_write_failure`, `nv_temp_bfs_write_busy`,
+  `nv_temp_bfs_write_eacces`, `nv_temp_write_ftruncate_failure`,
+  `nv_temp_write_pwrite_failure`, `nv_temp_write_pwrite_zero`, and the
+  `ERR_BFS_OPEN` case of `main_error_paths`.
+- `test/reproduce/f9-ipc-write-nonfatal/`: when `pwrite` returns 0 the child
+  exits 1 before the fix and 0 after it.
+
 ## 2026-12-22 13:57 WIB
 
 ### Compile-time check for fan curve table lengths (F7)

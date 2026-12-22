@@ -76,7 +76,9 @@ test_main_failure(int which)
 	}
 	snprintf(label, sizeof label, "main failure %d", which);
 	{
-		int result = test_expect_child(label, pid, EXIT_FAILURE,
+		/* A failed IPC publish is logged but no longer fatal (F9). */
+		int result = test_expect_child(label, pid,
+		                               which == 3 ? EXIT_SUCCESS : EXIT_FAILURE,
 		                               which == 0 ? "another instance" :
 		                               which == 1 ? "can't write to" : "nvspeed:");
 		if (which == 3)

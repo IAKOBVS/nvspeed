@@ -24,7 +24,7 @@ test_spec_nv_temp_write_pwrite_failure(void)
 		_exit(0);
 	}
 	{
-		int result = test_expect_child("nv_temp_write pwrite", pid, EXIT_FAILURE, "nvspeed:");
+		int result = test_expect_child("nv_temp_write pwrite", pid, EXIT_SUCCESS, "nvspeed:");
 		unlink(path);
 		return result;
 	}

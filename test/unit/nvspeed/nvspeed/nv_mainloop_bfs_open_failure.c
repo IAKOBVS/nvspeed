@@ -17,10 +17,12 @@ test_spec_nv_mainloop_bfs_open_failure(void)
 		rmdir(NVSPEED_PATH);
 		test_setup_devices(1, &last, &fans);
 		nv_quit = 0;
+		nvml_fake.temp_hook = test_stop_after_reads;
+		test_stop_at = 1;
 		nv_mainloop();
 		_exit(0);
 	}
-	return test_expect_child("nv_mainloop bfs open", pid, EXIT_FAILURE, "nvspeed:");
+	return test_expect_child("nv_mainloop bfs open", pid, EXIT_SUCCESS, "nvspeed:");
 #else
 	return 0;
 #endif

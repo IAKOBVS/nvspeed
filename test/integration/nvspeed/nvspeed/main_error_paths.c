@@ -142,7 +142,10 @@ test_error_case(int which, const char *needle)
 		char label[64];
 		int result;
 		snprintf(label, sizeof label, "integration error path %d", which);
-		result = test_expect_child(label, pid, EXIT_FAILURE, needle);
+		/* A failed IPC publish is logged but no longer fatal (F9). */
+		result = test_expect_child(label, pid,
+		                            which == ERR_BFS_OPEN ? EXIT_SUCCESS : EXIT_FAILURE,
+		                            needle);
 		if (which == ERR_BFS_OPEN)
 			(void)rmdir(NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS);
 		return result;

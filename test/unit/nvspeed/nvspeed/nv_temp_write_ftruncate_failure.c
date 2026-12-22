@@ -24,7 +24,7 @@ test_spec_nv_temp_write_ftruncate_failure(void)
 		_exit(0);
 	}
 	{
-		int result = test_expect_child("nv_temp_write ftruncate", pid, EXIT_FAILURE, "nvspeed:");
+		int result = test_expect_child("nv_temp_write ftruncate", pid, EXIT_SUCCESS, "nvspeed:");
 		unlink(path);
 		return result;
 	}
