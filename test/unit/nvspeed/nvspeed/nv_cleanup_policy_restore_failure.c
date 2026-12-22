@@ -39,7 +39,7 @@ test_spec_nv_cleanup_policy_restore_failure(void)
 	T_ASSERT(dup2(saved, STDERR_FILENO) >= 0);
 	close(saved);
 	T_ASSERT_EQ(nvml_fake.shutdown_calls, 1);
-	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK) != 0);
+	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK) == 0);
 	err = test_read_file(TEST_ERR, NULL);
 	T_ASSERT(err != NULL);
 	T_ASSERT_EQ(test_count_occurrences(err, "failed to restore fan policy"), 3);

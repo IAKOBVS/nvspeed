@@ -14,7 +14,7 @@ test_spec_nv_exit_status_and_diagnostics(void)
 			if (test_child_stderr(TEST_ERR) != 0)
 				_exit(77);
 			errno = 0;
-			nv_exit(with_success ? NVML_SUCCESS : NVML_ERROR_UNKNOWN);
+			nv_exit(with_success ? NVML_SUCCESS : NVML_ERROR_UNKNOWN, 0);
 			_exit(0);
 		}
 		/* nv_exit is an error path: it must fail even for NVML_SUCCESS. */

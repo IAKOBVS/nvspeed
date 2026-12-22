@@ -37,8 +37,9 @@ test_spec_nv_cleanup_side_effects(void)
 	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, F_OK) != 0);
 	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS, F_OK) != 0);
 	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, F_OK) != 0);
-	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK) != 0);
-	T_ASSERT(access(NVSPEED_PATH, F_OK) != 0);
+	/* The lock file and its directory persist across cleanup. */
+	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK) == 0);
+	T_ASSERT(access(NVSPEED_PATH, F_OK) == 0);
 	T_ASSERT(nv == NULL);
 	nv_inited = 0;
 	return 0;

@@ -35,7 +35,7 @@
  * @par Threading and Reentrancy:
  *   Pure compile-time expansion; safe in any context.
  *
- * @note Used by DIE and DIE_GRACEFUL to identify the failing function.
+ * @note Used by DIE_GRACEFUL to identify the failing function.
  * @anchor spec_macro_ASSERT_FUNC
  */
 #	ifdef __ASSERT_FUNCTION
@@ -75,29 +75,6 @@
 #	endif
 
 /**
- * @brief Print fatal diagnostics and terminate without cleanup.
- *
- * @pre stderr is writable; nv_ret is a valid NVML status or zero.
- * @param nvmlReturn_t nv_ret NVML status reported in the diagnostic.
- * @return void The expansion does not return.
- * @post Process has terminated with EXIT_FAILURE via _Exit.
- * @par Side Effects:
- *   Writes file/line/function and NVML error text to stderr; calls _Exit.
- * @par Threading and Reentrancy:
- *   Not reentrant; terminates the process and performs no cleanup.
- *
- * @note Uses _Exit so atexit handlers and cleanup are not run.
- * @anchor spec_macro_DIE
- */
-#	define DIE(nv_ret)                                                                \
-		do {                                                                       \
-			fprintf(stderr, "%s:%d:%s\n", __FILE__, __LINE__, ASSERT_FUNC);    \
-			if (nv_ret)                                                        \
-				fprintf(stderr, "nvspeed: %s\n", nvmlErrorString(nv_ret)); \
-			_Exit(EXIT_FAILURE);                                               \
-		} while (0)
-
-/**
  * @brief Print diagnostics, run nv_exit cleanup, and terminate.
  *
  * @pre stderr is writable; nv_exit is declared before use.
@@ -115,7 +92,16 @@
 #	define DIE_GRACEFUL(nv_ret)                                                    \
 		do {                                                                    \
 			fprintf(stderr, "%s:%d:%s\n", __FILE__, __LINE__, ASSERT_FUNC); \
-			nv_exit(nv_ret);                                          \
+			nv_exit((nv_ret), 0);                                     \
+		} while (0)
+
+/* Like DIE_GRACEFUL, but reports the errno of the failed operation.
+ * err is captured before fprintf: stdio may clobber errno even on success. */
+#	define DIE_ERRNO(nv_ret, err)                                                  \
+		do {                                                                    \
+			int nv_die_errno_ = (err);                                       \
+			fprintf(stderr, "%s:%d:%s\n", __FILE__, __LINE__, ASSERT_FUNC); \
+			nv_exit((nv_ret), nv_die_errno_);                          \
 		} while (0)
 
 /**

@@ -27,6 +27,12 @@
 #	define NVSPEED_PRINT_TEMP 1
 #endif
 
+/* Tests that cover the STEPDOWN_MAX == 0 "no ramp-down limit" path. */
+#ifdef NVSPEED_TEST_STEPDOWN_ZERO
+#	undef STEPDOWN_MAX
+#	define STEPDOWN_MAX 0
+#endif
+
 #undef NVML_HEADER
 #define NVML_HEADER "test/include/fake_nvml.h"
 #undef NVSPEED_PATH
@@ -60,6 +66,7 @@ static int (*const sys_chmod_real_fn)(const char *, mode_t) = chmod;
 static void (*(*const sys_signal_fn)(int, void (*)(int)))(int) = signal;
 static int (*const sys_sigaction_fn)(int, const struct sigaction *, struct sigaction *) = sigaction;
 static void *(*const sys_calloc_fn)(size_t, size_t) = calloc;
+static int (*const sys_nanosleep_fn)(const struct timespec *, struct timespec *) = nanosleep;
 
 static int test_chmod_fail;
 static int test_fchmod_fail;
@@ -67,6 +74,7 @@ static int test_chmod_skip;
 static int test_ftruncate_fail;
 static int test_write_fail;
 static int test_write_zero;
+static int test_write_eintr;
 static int test_pwrite_fail;
 static int test_pwrite_zero;
 static int test_close_fail;
@@ -80,6 +88,10 @@ static unsigned int test_close_calls;
 static int test_signal_fail_at;
 static unsigned int test_signal_calls;
 static int test_calloc_fail;
+static int test_nanosleep_fail;
+static int test_nanosleep_immediate;
+static unsigned int test_nanosleep_calls;
+static struct timespec test_nanosleep_last;
 static char test_chmod_last[256];
 static char test_last_written[64];
 static size_t test_last_written_len;
@@ -110,6 +122,21 @@ test_calloc(size_t count, size_t size)
 	if (test_calloc_fail)
 		return NULL;
 	return sys_calloc_fn(count, size);
+}
+
+static int
+test_nanosleep(const struct timespec *req, struct timespec *rem)
+{
+	++test_nanosleep_calls;
+	test_nanosleep_last = *req;
+	if (test_nanosleep_fail || req->tv_sec < 0 || req->tv_nsec < 0 ||
+	    req->tv_nsec >= 1000000000L) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (test_nanosleep_immediate)
+		return 0;
+	return sys_nanosleep_fn(req, rem);
 }
 
 static int
@@ -151,6 +178,11 @@ static ssize_t
 test_write(int fd, const void *buf, size_t len)
 {
 	++test_write_calls;
+	if (test_write_eintr) {
+		test_write_eintr = 0;
+		errno = EINTR;
+		return -1;
+	}
 	if (test_write_zero)
 		return 0;
 	if (test_write_max && len > test_write_max)
@@ -202,6 +234,7 @@ test_close(int fd)
 #define signal test_signal
 #define sigaction(signum, act, oldact) test_sigaction((signum), (act), (oldact))
 #define calloc test_calloc
+#define nanosleep test_nanosleep
 #if NVSPEED_TEST_GCOV
 /* Forked children leave through _Exit/_exit, which skip atexit: flush gcov
  * counters explicitly so coverage of child-only error paths is recorded. */
@@ -227,6 +260,7 @@ test_gcov__exit(int code)
 #include "../../nvspeed.c"
 #undef main
 #undef calloc
+#undef nanosleep
 #undef signal
 #undef close
 #undef pwrite
@@ -327,7 +361,13 @@ test_reset_all(void)
 	test_signal_fail_at = 0;
 	test_signal_calls = 0;
 	test_calloc_fail = 0;
+	test_nanosleep_fail = 0;
+	test_nanosleep_immediate = 0;
+	test_nanosleep_calls = 0;
+	test_nanosleep_last.tv_sec = 0;
+	test_nanosleep_last.tv_nsec = 0;
 	test_write_max = 0;
+	test_write_eintr = 0;
 	test_pwrite_max = 0;
 	test_chmod_calls = 0;
 	test_ftruncate_calls = 0;
@@ -541,7 +581,10 @@ test_init_failure_case(int which)
 		case 3: nvml_fake.fail_minmax = 1; break;
 		case 4: nvml_fake.fail_fanspeed = 1; break;
 		case 5: nvml_fake.fail_numfans = 1; break;
-		case 6: nv_temptospeed = test_low_curve; break;
+		case 6:
+			nvml_fake.min_speed = 0;
+			nv_temptospeed = test_low_curve;
+			break;
 		case 7:
 			nvml_fake.device_count = 2;
 			nvml_fake.num_fans[0] = 1;
@@ -615,9 +658,9 @@ test_mode_setup_failure_case(int which)
 			test_write_fail = 1;
 		} else if (which == 4) {
 			nv_ret = NVML_SUCCESS;
-			test_chmod_fail = 1;
+			test_fchmod_fail = 1;
 		} else {
-			test_chmod_fail = 1;
+			test_fchmod_fail = 1;
 		}
 		nv_mode_setup();
 		_exit(0);
@@ -671,7 +714,7 @@ test_signal_child(int signum)
 		if (fd < 0)
 			_exit(79);
 		n = snprintf(evidence, sizeof evidence, "%u %u %u", nvml_fake.set_policy_calls,
-		             nvml_fake.shutdown_calls, access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK) != 0);
+		             nvml_fake.shutdown_calls, access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK) == 0);
 		if (write(fd, evidence, (size_t)n) != (ssize_t)n)
 			_exit(80);
 		close(fd);

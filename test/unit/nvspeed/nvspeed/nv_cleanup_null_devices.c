@@ -11,7 +11,7 @@ test_spec_nv_cleanup_null_devices(void)
 	nv_cleanup();
 	T_ASSERT_EQ(nvml_fake.shutdown_calls, 1);
 	T_ASSERT_EQ(nvml_fake.set_policy_calls, 0);
-	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK) != 0);
+	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK) == 0);
 	nv_inited = 0;
 	return 0;
 }

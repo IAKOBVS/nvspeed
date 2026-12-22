@@ -19,3 +19,4 @@ test/build-coverage/
 .coverage/
 .sanitize/
 test/gen/
+/.fuzz/

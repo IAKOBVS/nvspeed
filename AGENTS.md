@@ -24,7 +24,7 @@ CPPFLAGS=-DDEBUG=1 make
 |------|------|
 | `config.def.h` | Default config template — `make config` copies it to `config.h` |
 | `config.h` | Local config (gitignored) — edit fan curves, `INTERVAL`, `STEPDOWN_MAX`, `NVSPEED_TEMP_BFS`/`NVSPEED_PRINT_TEMP` |
-| `macros.h` | `DBG()`, `DIE()`, `likely/unlikely`, `ATTR_INLINE` helpers |
+| `macros.h` | `DBG()`, `DIE_GRACEFUL()`, `likely/unlikely`, `ATTR_INLINE` helpers |
 | `nvspeed.c` | Main daemon — NVML init, fan control loop, CLI `--medium`/`--high`, temp file write |
 | `nvspeed-print.c` | Utility to print current fan curve from `/tmp/nvspeed/curve` |
 

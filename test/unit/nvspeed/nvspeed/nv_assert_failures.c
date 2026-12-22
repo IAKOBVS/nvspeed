@@ -58,6 +58,14 @@ test_spec_nv_assert_failures(void)
 	           nv_quit = 1;
 	           nv_mainloop());
 
+	/* An above-999 reading from the main loop is clamped, not fatal: see
+	 * nv_mainloop_over_max_temp. The writer itself still rejects it. */
+
+#if NVSPEED_TEMP_BFS
+	ABORT_CASE("nv_temp_bfs_write above 999",
+	           (void)nv_temp_bfs_write(1000));
+#endif
+
 	ABORT_CASE("nv_puts_len null filename",
 	           (void)nv_puts_len(NULL, O_CREAT, "a", 1));
 	ABORT_CASE("nv_puts_len null buffer",
@@ -94,6 +102,25 @@ test_spec_nv_assert_failures(void)
 	nv = NULL;
 	nv_quit = 1;
 	nv_mainloop();
+	test_close_temp_writers();
+
+	/* 999 is the upper valid temperature bound: publishing must not abort. */
+	test_reset_all();
+	{
+		unsigned int last = 0;
+		unsigned int fans = 1;
+		nvml_fake.temp[0] = 999;
+		test_setup_devices(1, &last, &fans);
+		test_run_loop(1);
+#if NVSPEED_TEMP_BFS
+		{
+			int64_t value = -1;
+			T_ASSERT_EQ(test_bfs_read(&value), 0);
+			T_ASSERT_EQ(value, 999);
+		}
+#endif
+		test_free_devices();
+	}
 	test_close_temp_writers();
 	return 0;
 }

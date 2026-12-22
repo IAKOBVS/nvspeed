@@ -39,7 +39,7 @@ test_error_child(int which)
 		(void)NVSPEED_TEST_PRODUCTION_MAIN(2, (char **)argv_high);
 		break;
 	case ERR_CHMOD:
-		test_chmod_fail = 1;
+		test_fchmod_fail = 1;
 		(void)NVSPEED_TEST_PRODUCTION_MAIN(1, (char **)argv_none);
 		break;
 	case ERR_MKDIR:
@@ -71,6 +71,7 @@ test_error_child(int which)
 		(void)nv_init();
 		break;
 	case ERR_INIT_STEPDOWN:
+		nvml_fake.min_speed = 0;
 		nv_temptospeed = test_low_curve;
 		(void)nv_init();
 		break;

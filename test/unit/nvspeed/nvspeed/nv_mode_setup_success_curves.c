@@ -37,8 +37,8 @@ test_spec_nv_mode_setup_success_curves(void)
 			free(content);
 		}
 		T_ASSERT_EQ(st.st_mode & 0777, 0644);
-		T_ASSERT_EQ(test_chmod_calls, 1);
-		T_ASSERT_STR(test_chmod_last, curve_path);
+		/* The curve is permissioned through its descriptor, not by path. */
+		T_ASSERT_EQ(test_chmod_calls, 0);
 	}
 	return 0;
 }

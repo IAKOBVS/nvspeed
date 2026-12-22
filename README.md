@@ -37,6 +37,16 @@ devices) as an `int64_t` in **whole degrees Celsius** through
 [`binaryfs`](../binaryfs/binaryfs.h) at `/tmp/nvspeed/temp.bfs` every
 `INTERVAL` seconds. Readers use `bfs_read_weak()` and never block.
 
+The writer heartbeat is the counter's `seq`: every loop iteration publishes
+the current value (even when unchanged) and bumps `seq` once, so `seq`
+advances about once per `INTERVAL` (default 1 s; the pause follows the
+fan-control work and a signal only resumes the remaining sleep). A reader
+that sees the same `seq` on several consecutive reads treats the writer as
+dead or hung: `cfan` gives up after `CFAN_GPU_BFS_STALE_TICKS` (3) unchanged
+reads and `dwmblocks-fast` renders `?` after `USE_NVSPEED_BFS_STALE_TICKS`
+(3) unchanged renders. A failed publish does not bump `seq`; the next
+successful loop does.
+
 The legacy text file backend (`NVSPEED_PRINT_TEMP`) is kept: it writes
 **millidegrees Celsius** (e.g. `45000\n` for 45 °C) to `/tmp/nvspeed/temp`,
 mimicking hwmon sysfs. Select a backend in `config.h` and rebuild.

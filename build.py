@@ -406,7 +406,6 @@ ANCHOR_COVERAGE: Final[dict[str, AnchorCoverage]] = {
     ),
     "spec_macro_DBG": covered("test_spec_macros_value_preserving"),
     "spec_macro_ASSERT_FUNC": covered("test_spec_macros_value_preserving"),
-    "spec_macro_DIE": exempt("unused macro in current build; no runtime call site"),
     "spec_macro_DIE_GRACEFUL": covered(
         "test_spec_nv_init_failure_paths",
         "test_spec_nv_temp_init_open_failure",

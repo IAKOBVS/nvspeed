@@ -4,10 +4,9 @@
 #	define NVML_HEADER "/opt/cuda/include/nvml.h"
 /* May not work for older versions of CUDA, in which case, comment it out. */
 #	define USE_NVML_DEVICEGETTEMPERATUREV 1
-/* Seems to be the minimum from nvmlDeviceGetMinMaxFanSpeed. */
-#	define MIN_SPEED 33
 #	define INTERVAL  1
-/* Maximum fan speed change per update when ramping down (0-100). */
+/* Maximum fan speed change per update when ramping down (0-100).
+ * 0 disables the limit (ramp straight to the target). */
 #	define STEPDOWN_MAX      4
 #	define FAN_CURVE_DEFAULT nv_table_temptospeed_med
 
@@ -24,6 +23,9 @@
  * through binaryfs (mmap'd shared memory, see ../binaryfs/binaryfs.h) at
  * NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS every INTERVAL seconds. Readers use
  * bfs_read_weak() and never block. This is the default IPC backend.
+ * Every publish bumps the counter seq (the writer heartbeat readers use to
+ * detect a stalled daemon): cfan and dwmblocks-fast treat 3 unchanged seq
+ * reads/renders as stale (CFAN_GPU_BFS_STALE_TICKS / USE_NVSPEED_BFS_STALE_TICKS).
  * Set to 0 to disable. */
 #	define NVSPEED_TEMP_BFS 1
 

@@ -35,7 +35,9 @@ test_spec_nv_mainloop_zero_devices(void)
 	T_ASSERT_EQ(nvml_fake.set_speed_calls, 0);
 	T_ASSERT_EQ(test_bfs_read_seq(&value, &seq), 0);
 	T_ASSERT_EQ(value, 0);
-	T_ASSERT_EQ(seq, 1);
+	/* one publish: the binaryfs seqlock bumps seq twice (odd while writing,
+	 * even once the value is consistent) */
+	T_ASSERT_EQ(seq, 2);
 	test_free_devices();
 	return 0;
 }

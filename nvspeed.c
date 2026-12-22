@@ -261,10 +261,12 @@ static unsigned int global_temp_old_sz = 0;
 /**
  * @brief nv_mode_cleanup: remove nvspeed runtime files and directory.
  *
- * Unlinks the binaryfs and legacy temp counters, curve, and lock files under
+ * Unlinks the binaryfs and legacy temp counters and the curve file under
  * NVSPEED_PATH and removes the directory. Removing the counters lets readers
- * detach instead of serving a stale temperature. Errors are intentionally
- * ignored to make cleanup best-effort.
+ * detach instead of serving a stale temperature. The lock file is deliberately
+ * kept: unlinking it lets a second instance lock a fresh inode while another
+ * still holds the old one. Errors are intentionally ignored to make cleanup
+ * best-effort.
  *
  * @pre NVSPEED_PATH and file-name macros are valid C strings.
  *
@@ -284,7 +286,8 @@ nv_mode_cleanup(void)
 	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_TEMP);
 	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS);
 	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
-	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_LOCK);
+	/* Keep the lock file: removing it would let two instances lock different
+	 * inodes. flock is released by closing the descriptor (or process exit). */
 	if (nv_fd_lock >= 0) {
 		(void)close(nv_fd_lock);
 		nv_fd_lock = -1;
@@ -344,18 +347,21 @@ nv_cleanup(void)
 	nv = NULL;
 	nv_device_count = 0;
 	NVSPEED_ASSERT(nv == NULL);
+	NVSPEED_ASSERT(nv_device_count == 0);
 }
 
 /**
  * @brief nv_exit: report an NVML/error condition, clean up, and terminate the process.
  *
- * Prints errno information when set, prints the NVML error string for ret, runs
- * nv_cleanup, and exits with failure. ret is only used for diagnostics: every
- * caller reaches this function from an error path, so the process never exits
- * successfully here.
+ * Prints errno information when err is non-zero, prints the NVML error string
+ * for ret, runs nv_cleanup, and exits with failure. ret is only used for
+ * diagnostics: every caller reaches this function from an error path, so the
+ * process never exits successfully here.
  *
  * @pre ret is a valid nvmlReturn_t value.
  * @param nvmlReturn_t ret NVML status reported in the diagnostic message.
+ * @param int err Errno captured immediately after the failing operation, or 0
+ *   when the failure has only an NVML status.
  *
  * @return void This function does not return.
  * @post Process has terminated via _Exit.
@@ -365,13 +371,17 @@ nv_cleanup(void)
  *   Not reentrant; calls cleanup on global state and terminates the process.
  *
  * @note Uses _Exit to avoid running atexit handlers after a fatal NVML path.
+ * @note Never reads errno implicitly: successful library calls may leave it
+ *   set, so callers pass the errno of the operation that actually failed.
  * @anchor spec_nv_exit
  */
 static void
-nv_exit(nvmlReturn_t ret)
+nv_exit(nvmlReturn_t ret, int err)
 {
-	if (errno)
+	if (err) {
+		errno = err;
 		perror("nvspeed");
+	}
 	fprintf(stderr, "nvspeed: %s\n", nvmlErrorString(ret));
 	nv_cleanup();
 	_Exit(EXIT_FAILURE);
@@ -431,16 +441,16 @@ nv_sig_setup(void)
 	sigemptyset(&sa.sa_mask);
 	sa.sa_handler = nv_sig_handler;
 	if (unlikely(sigaction(SIGTERM, &sa, NULL) == -1))
-		DIE_GRACEFUL(nv_ret);
+		DIE_ERRNO(nv_ret, errno);
 	if (unlikely(sigaction(SIGINT, &sa, NULL) == -1))
-		DIE_GRACEFUL(nv_ret);
+		DIE_ERRNO(nv_ret, errno);
 	if (unlikely(sigaction(SIGHUP, &sa, NULL) == -1))
-		DIE_GRACEFUL(nv_ret);
+		DIE_ERRNO(nv_ret, errno);
 	if (unlikely(sigaction(SIGQUIT, &sa, NULL) == -1))
-		DIE_GRACEFUL(nv_ret);
+		DIE_ERRNO(nv_ret, errno);
 	sa.sa_handler = SIG_IGN;
 	if (unlikely(sigaction(SIGPIPE, &sa, NULL) == -1))
-		DIE_GRACEFUL(nv_ret);
+		DIE_ERRNO(nv_ret, errno);
 }
 
 /**
@@ -476,9 +486,17 @@ nv_init(void)
 	if (nv_ret != NVML_SUCCESS)
 		DIE_GRACEFUL(nv_ret);
 	nv = calloc(nv_device_count, sizeof(*nv));
-	if (nv == NULL)
+	/* calloc(0, n) may legally return NULL: no devices is not an error. */
+	if (nv == NULL && nv_device_count != 0)
 		DIE_GRACEFUL(nv_ret);
-	NVSPEED_ASSERT(nv != NULL);
+	NVSPEED_ASSERT(nv != NULL || nv_device_count == 0);
+	NVSPEED_ASSERT(NVSPEED_CURVE_LEN > 0);
+	unsigned int curve_min = nv_temptospeed[0];
+	for (unsigned int j = 0; j < NVSPEED_CURVE_LEN; ++j) {
+		NVSPEED_ASSERT(j < NVSPEED_CURVE_LEN);
+		if (nv_temptospeed[j] < curve_min)
+			curve_min = nv_temptospeed[j];
+	}
 	for (unsigned int i = 0; i < nv_device_count; ++i) {
 		NVSPEED_ASSERT(i < nv_device_count);
 		nv_ret = nvmlDeviceGetHandleByIndex(i, &nv[i].device);
@@ -488,6 +506,10 @@ nv_init(void)
 		unsigned int min;
 		unsigned int max;
 		nv_ret = nvmlDeviceGetMinMaxFanSpeed(nv[i].device, &min, &max);
+		if (nv_ret == NVML_ERROR_NOT_SUPPORTED) {
+			DBG(fprintf(stderr, "GPU%u has no fan control, skipping.\n", i));
+			continue;
+		}
 		if (nv_ret != NVML_SUCCESS)
 			DIE_GRACEFUL(nv_ret);
 		NVSPEED_ASSERT(min <= max);
@@ -496,15 +518,27 @@ nv_init(void)
 		DBG(fprintf(stderr, "Min speed for GPU%d: %d\n", i, min));
 		DBG(fprintf(stderr, "Max speed for GPU%d: %d\n", i, max));
 		nv_ret = nvmlDeviceGetFanSpeed(nv[i].device, &(nv[i].speed_last));
+		if (nv_ret == NVML_ERROR_NOT_SUPPORTED) {
+			DBG(fprintf(stderr, "GPU%u has no fan speed, skipping.\n", i));
+			continue;
+		}
 		if (nv_ret != NVML_SUCCESS)
 			DIE_GRACEFUL(nv_ret);
 		NVSPEED_ASSERT(nv[i].speed_last <= 100);
-		/* Avoid underflow */
-		if (unlikely(STEPDOWN_MAX > nv_temptospeed[0])) {
-			fprintf(stderr, "STEPDOWN_MAX (%d) is greater than the minimum fan speed (%d).\n", STEPDOWN_MAX, nv_temptospeed[0]);
+		/* Avoid underflow: the lowest speed ever commanded is the
+		 * larger of the curve minimum and the fan's hardware minimum. */
+		unsigned int speed_floor = curve_min > nv[i].speed_min ? curve_min : nv[i].speed_min;
+		unsigned int stepdown_max = STEPDOWN_MAX;
+		if (unlikely(stepdown_max > speed_floor)) {
+			fprintf(stderr, "STEPDOWN_MAX (%d) is greater than the minimum fan speed (%d).\n", stepdown_max, speed_floor);
 			DIE_GRACEFUL(nv_ret);
 		}
 		nv_ret = nvmlDeviceGetNumFans(nv[i].device, &nv[i].num_fans);
+		if (nv_ret == NVML_ERROR_NOT_SUPPORTED) {
+			DBG(fprintf(stderr, "GPU%u reports no fans, skipping.\n", i));
+			nv[i].num_fans = 0;
+			continue;
+		}
 		if (nv_ret != NVML_SUCCESS)
 			DIE_GRACEFUL(nv_ret);
 	}
@@ -535,8 +569,11 @@ nv_init(void)
 static ATTR_INLINE unsigned int
 nv_step(unsigned int speed, unsigned int last_speed)
 {
-	/* Ramp down slower, STEPDOWN_MAX per update at maximum. */
-	unsigned int low = (last_speed > STEPDOWN_MAX) ? last_speed - STEPDOWN_MAX : 0;
+	/* Ramp down slower, STEPDOWN_MAX per update at maximum.
+	 * STEPDOWN_MAX == 0 means "no limit", not "never ramp down". */
+	unsigned int low = STEPDOWN_MAX == 0
+	                   ? 0
+	                   : (last_speed > STEPDOWN_MAX ? last_speed - STEPDOWN_MAX : 0);
 	unsigned int next = (speed > low) ? speed : low;
 	NVSPEED_ASSERT(low <= last_speed);
 	NVSPEED_ASSERT(next >= speed);
@@ -611,17 +648,16 @@ c_utoa_lt3_p(unsigned int num, char *buf)
 static int
 nv_temp_init(void)
 {
-	int fd = open(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, O_CREAT | O_WRONLY | O_NOFOLLOW,
+	int fd = open(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, O_CREAT | O_WRONLY | O_NOFOLLOW | O_CLOEXEC,
 	              S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
 	NVSPEED_ASSERT(fd >= -1);
-	if (unlikely(fd < 0)) {
-		DIE_GRACEFUL(nv_ret);
-		return -1;
-	}
+	if (unlikely(fd < 0))
+		DIE_ERRNO(nv_ret, errno);
 	NVSPEED_ASSERT(fd >= 0);
 	if (unlikely(fchmod(fd, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) == -1)) {
+		int err = errno;
 		fprintf(stderr, "nvspeed: can't chmod %s.\n", NVSPEED_PATH "/" NVSPEED_FILE_TEMP);
-		DIE_GRACEFUL(nv_ret);
+		DIE_ERRNO(nv_ret, err);
 	}
 	return fd;
 }
@@ -705,11 +741,14 @@ nv_temp_write(int fd, unsigned int temp, unsigned int *old_temp_len)
  *   Not thread-safe; single writer owned by the control loop.
  *
  * @note Compiled out when NVSPEED_TEMP_BFS is 0.
+ * @note Each successful call bumps the counter seq; nv_mainloop calls it once
+ *   per INTERVAL, which is the heartbeat readers use to detect a stalled writer.
  * @anchor spec_nv_temp_bfs_write
  */
 static int
 nv_temp_bfs_write(unsigned int temp)
 {
+	NVSPEED_ASSERT(temp <= 999);
 	int rc = bfs_write(&global_bfs_temp, (int64_t)temp);
 	if (unlikely(rc)) {
 		errno = -rc;
@@ -751,16 +790,15 @@ nv_mainloop(void)
 	/* Release the previous mapping so a repeated call does not leak it. */
 	bfs_writer_close(&global_bfs_temp);
 	bfs_rc = bfs_writer_open(&global_bfs_temp, NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS);
-	if (unlikely(bfs_rc)) {
-		errno = -bfs_rc;
-		DIE_GRACEFUL(NVML_ERROR_UNKNOWN);
-	}
+	if (unlikely(bfs_rc))
+		DIE_ERRNO(NVML_ERROR_UNKNOWN, -bfs_rc);
 #elif NVSPEED_PRINT_TEMP
 	if (global_fd_temp >= 0) {
 		close(global_fd_temp);
 		global_fd_temp = -1;
 	}
 	global_fd_temp = nv_temp_init();
+	NVSPEED_ASSERT(global_fd_temp >= 0);
 #endif
 #if NVSPEED_PRINT_TEMP
 	/* Sentinel: the first sample is always published, even 0 degrees C. */
@@ -804,6 +842,12 @@ nv_mainloop(void)
 					DIE_GRACEFUL(nv_ret);
 			}
 		}
+		/* The published value is a whole-degree temperature: clamp an
+		 * out-of-range reading (e.g. a negative sensor value promoted to
+		 * unsigned) so bogus digits never reach IPC consumers. */
+		if (max > 999)
+			max = 999;
+		NVSPEED_ASSERT(max <= 999);
 #if NVSPEED_TEMP_BFS
 		/* Publish every loop: the bumped seq is the writer heartbeat. */
 		nv_temp_bfs_write(max);
@@ -812,7 +856,20 @@ nv_mainloop(void)
 		if (max != last_max && nv_temp_write(global_fd_temp, max, &global_temp_old_sz) == 0)
 			last_max = max;
 #endif
-		nanosleep(&nv_ts, NULL);
+		/* Keep sleeping for the remaining time after a signal, and repair
+		 * an invalid interval instead of busy-looping on repeated EINVAL. */
+		struct timespec req = nv_ts;
+		struct timespec rem;
+		while (!nv_quit && nanosleep(&req, &rem) == -1) {
+			if (errno == EINTR) {
+				req = rem;
+				continue;
+			}
+			fprintf(stderr, "nvspeed: nanosleep: %s; falling back to 1s.\n", strerror(errno));
+			nv_ts.tv_sec = 1;
+			nv_ts.tv_nsec = 0;
+			req = nv_ts;
+		}
 	}
 }
 
@@ -851,12 +908,14 @@ nv_puts_len(const char *filename, int oflag, const char *buf, unsigned int len)
 	NVSPEED_ASSERT(fd >= 0);
 	while (written < len) {
 		NVSPEED_ASSERT(written < len);
-		int write_sz = write(fd, buf + written, len - written);
+		ssize_t write_sz = write(fd, buf + written, len - written);
+		if (write_sz == -1 && errno == EINTR)
+			continue;
 		if (unlikely(write_sz <= 0)) {
 			close(fd);
 			return -1;
 		}
-		NVSPEED_ASSERT((unsigned int)write_sz <= len - written);
+		NVSPEED_ASSERT((size_t)write_sz <= len - written);
 		written += (unsigned int)write_sz;
 	}
 	NVSPEED_ASSERT(written == len);
@@ -868,9 +927,10 @@ nv_puts_len(const char *filename, int oflag, const char *buf, unsigned int len)
 /**
  * @brief nv_mode_setup: create runtime directory, lock file, and curve metadata.
  *
- * Ensures NVSPEED_PATH exists, takes an advisory lock on the lock file, writes
- * the active curve name when medium/high is selected, and chmods the curve file
- * when it exists.
+ * Ensures NVSPEED_PATH exists as a private directory, takes an advisory lock
+ * on the lock file, writes the active curve name when medium/high is selected,
+ * and permissions the curve file through a no-follow descriptor when it
+ * exists.
  *
  * @pre nv_temptospeed points to default/medium/high curve table.
  *
@@ -890,13 +950,22 @@ static void
 nv_mode_setup(void)
 {
 	NVSPEED_ASSERT(nv_temptospeed != NULL);
-	if (mkdir(NVSPEED_PATH, 0777) != 0 && errno != EEXIST) {
+	if (mkdir(NVSPEED_PATH, S_IRWXU) != 0 && errno != EEXIST) {
 		fprintf(stderr, "nvspeed: can't mkdir %s: ", NVSPEED_PATH);
 		perror("");
 		exit(EXIT_FAILURE);
 	}
+	{
+		struct stat st;
+		if (lstat(NVSPEED_PATH, &st) == -1 || !S_ISDIR(st.st_mode) ||
+		    st.st_uid != geteuid() || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+			fprintf(stderr, "nvspeed: insecure runtime directory %s: must be a directory "
+			        "owned by this user and not group/other writable.\n", NVSPEED_PATH);
+			exit(EXIT_FAILURE);
+		}
+	}
 	const int lock_existed = access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK) == 0;
-	nv_fd_lock = open(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
+	nv_fd_lock = open(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR);
 	if (unlikely(nv_fd_lock == -1)) {
 		fprintf(stderr, "nvspeed: can't open %s: ", NVSPEED_PATH "/" NVSPEED_FILE_LOCK);
 		perror("");
@@ -912,18 +981,35 @@ nv_mode_setup(void)
 		(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
 	if (nv_temptospeed == nv_table_temptospeed_med) {
 		if (unlikely(nv_puts_len(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, O_CREAT | O_EXCL, S_LITERAL("medium\n")) == -1)) {
+			int err = errno;
 			fprintf(stderr, "nvspeed: can't write to %s.\n", NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
-			nv_exit(nv_ret);
+			nv_exit(nv_ret, err);
 		}
 	} else if (nv_temptospeed == nv_table_temptospeed_high) {
 		if (unlikely(nv_puts_len(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, O_CREAT | O_EXCL, S_LITERAL("high\n")) == -1)) {
+			int err = errno;
 			fprintf(stderr, "nvspeed: can't write to %s.\n", NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
-			nv_exit(nv_ret);
+			nv_exit(nv_ret, err);
 		}
 	}
-	if (unlikely(chmod(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) == -1 && errno != ENOENT)) {
-		fprintf(stderr, "nvspeed: can't chmod %s.\n", NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
-		nv_exit(nv_ret);
+	{
+		/* Never follow a symlink planted at the curve path. */
+		int fd = open(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+		if (unlikely(fd == -1)) {
+			if (errno != ENOENT) {
+				int err = errno;
+				fprintf(stderr, "nvspeed: can't chmod %s.\n", NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
+				nv_exit(nv_ret, err);
+			}
+		} else {
+			if (unlikely(fchmod(fd, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) == -1)) {
+				int err = errno;
+				(void)close(fd);
+				fprintf(stderr, "nvspeed: can't chmod %s.\n", NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
+				nv_exit(nv_ret, err);
+			}
+			(void)close(fd);
+		}
 	}
 }
 
@@ -992,8 +1078,8 @@ main(int argc, char **argv)
 	}
 	NVSPEED_ASSERT(nv_temptospeed != NULL);
 	nv_mode_setup();
-	if (unlikely(nv_init() != 0))
-		DIE_GRACEFUL(nv_ret);
+	/* nv_init returns 0 or exits through DIE_GRACEFUL. */
+	(void)nv_init();
 	nv_mainloop();
 	nv_cleanup();
 	return EXIT_SUCCESS;

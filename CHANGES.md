@@ -1,5 +1,188 @@
 # Changelog
 
+## 2026-12-22 23:51 WIB
+
+### Clamp published temperature; fix `STEPDOWN_MAX == 0` and `EINTR` write retry
+
+- **`nvspeed.c` `nv_mainloop()`**: an out-of-range whole-degree reading
+  (e.g. a negative sensor value promoted to unsigned) is clamped to 999
+  before publishing, so bogus 4+ digit values never reach the BFS/text IPC
+  consumers. `nv_temp_bfs_write()` keeps its 0..999 contract assert.
+- **`nvspeed.c` `nv_step()`**: `STEPDOWN_MAX == 0` now means "no ramp-down
+  limit" (jump to the target) instead of "never ramp down". `nv_init()`
+  validates through a variable so the unsigned comparison stays warning-free
+  in the zero-stepdown variant; `config.def.h` documents the meaning.
+- **`nvspeed.c` `nv_puts_len()`**: retries `write()` on `EINTR` and keeps the
+  full `ssize_t` result instead of narrowing it to `int`.
+- **Tests**: `nv_mainloop_over_max_temp` (published value is 999),
+  `nv_step_zero_stepdown` (built with `NVSPEED_TEST_STEPDOWN_ZERO`),
+  `nv_puts_len_eintr` (injected `EINTR`); the `nv_mainloop` >999 abort case
+  is replaced by the clamp test while `nv_assert_failures` keeps the writer
+  abort.
+
+## 2026-12-22 22:12 WIB
+
+### Add CBMC harnesses for `nv_step` and `c_utoa_lt3_p` (test tooling only)
+
+- **`proofs/cbmc/nv_step_harness.c`**: CBMC proof of `nv_step()` over the
+  full unsigned range (postconditions, `next <= max(speed, last)`,
+  idempotence, monotonicity), the 0..255 fan-speed byte range, and the
+  documented 0..100 percent range. `VERIFICATION SUCCESSFUL`
+  (0 of 983 properties failed).
+- **`proofs/cbmc/c_utoa_lt3_p_harness.c`**: CBMC proof for `num <= 999`:
+  return pointer and length are 1..3 digits, the digits are exact, and no
+  byte past the three documented buffer bytes is written.
+  `VERIFICATION SUCCESSFUL` (0 of 607 properties failed).
+- **`proofs/README.md`**: documents both harnesses, their commands, bounds
+  and results next to the TLA+ model.
+
+No production logic changed.
+
+## 2026-12-22 21:30 WIB
+
+### Add TLA+ ramp/lock model and a libFuzzer harness (test tooling only)
+
+- **`proofs/README.md`, `proofs/tla/NvRampLock.tla` (+ `NvRampLock.cfg`,
+  `NvRampLockBuggy.cfg`)**: bounded TLA+ model of the `nv_step` ramp with the
+  hardware clamp and of the single-instance `flock`. The fixed config checks
+  `TypeOK`, `RampInRange`, `NeverBelowTargetOrMax` and `MutualExclusion`
+  (432 distinct states); the buggy config reproduces the unlink-before-close
+  race (`MutualExclusion` violated at depth 4). Not referenced by `build.py`.
+- **`test/fuzz/fuzz_pure.c`, `run.sh`, `coverage.sh`, `corpus/`**: one
+  libFuzzer harness for `find_curve()` parsing, `c_utoa_lt3_p()` formatting
+  and `nv_step()`, reusing the fixture/fake-NVML include pattern; seeds come
+  from the unit tests. Kept out of the default build (`build.py` only
+  discovers `test/unit` and `test/integration`). `.gitignore` ignores
+  `/.fuzz/`.
+
+No production logic changed.
+
+## 2026-12-22 20:09 WIB
+
+### Harden runtime-dir/curve permissions, keep the lock inode, capture errno before diagnostics
+
+- `nvspeed.c`: `nv_mode_setup()` creates `NVSPEED_PATH` with `0700` and then
+  verifies with `lstat()` that it is a directory owned by the effective user
+  and not group/other writable (a world-writable runtime dir let a local user
+  pre-create files that root later chmod()ed). The curve file is opened with
+  `O_NOFOLLOW | O_CLOEXEC` and permissioned with `fchmod()` on that descriptor
+  instead of `chmod()` by path, so a planted symlink is never followed
+  (F3/NEW-04).
+- `nvspeed.c`: `nv_mode_cleanup()` no longer unlinks the lock file.
+  Unlinking it before/after closing could let a second instance lock the
+  stale inode while a third locked a freshly created one, defeating the
+  single-instance guarantee; the kernel releases the `flock` on close/exit.
+  The runtime directory now persists because it keeps the lock file
+  (NEW-01).
+- `macros.h`: `DIE_ERRNO()` captures its `err` argument before the macro's
+  `fprintf()`. stdio may change `errno` even on success, so
+  `DIE_ERRNO(nv_ret, errno)` could report a clobbered value (NEW-09).
+- Tests: cleanup tests now expect the persistent lock file, the signal
+  evidence checks the lock is still present, curve permission failures go
+  through `test_fchmod_fail`, and the curve test asserts no path `chmod()`.
+- `test/reproduce/f3-runtime-dir-perms/`, `new-01-lock-unlink-race/`,
+  `new-09-die-errno-order/`: standalone repros with before/after output.
+
+## 2026-12-22 19:20 WIB
+
+### Report only the real errno on fatal exits, drop dead code, document the heartbeat
+
+- `nvspeed.c`: `nv_exit()` now takes an explicit `int err` (the errno captured
+  right after the failing operation, or 0 for an NVML-only failure) instead of
+  reading the global `errno`, which is often stale after a successful library
+  call. Call sites with a meaningful errno (sigaction, open/fchmod, binaryfs
+  writer open, curve/chmod writes) capture it before any `fprintf` that could
+  clobber it; NVML-status-only sites pass 0.
+- `macros.h`: `DIE_GRACEFUL` passes 0; new `DIE_ERRNO(nv_ret, err)` forwards a
+  captured errno. Removed the unused `DIE` macro (no call site; `build.py`
+  mapping removed with it).
+- `config.def.h`: removed the unused `MIN_SPEED` macro.
+- `nvspeed.c`: removed the dead `return -1` after `DIE_GRACEFUL` in
+  `nv_temp_init()` and the impossible `nv_init() != 0` guard in `main()`
+  (`nv_init()` returns 0 or exits).
+- `README.md`, `config.def.h`, `nvspeed.c`: document the heartbeat contract -
+  every publish bumps the counter `seq` once per `INTERVAL`, and readers treat
+  3 unchanged sequences as stale.
+- Tests: `nv_exit_errno_diagnostics.c` now also pins that a stale `errno` is
+  not reported when no errno is passed; new `nv_init_failure_stale_errno.c`
+  covers the same through `nv_init()`; `nv_exit_status_and_diagnostics.c`
+  updated for the new signature.
+
+## 2026-12-22 18:17 WIB
+
+### Update the zero-device sequence expectation for the binaryfs seqlock
+
+- `test/unit/nvspeed/nvspeed/nv_mainloop_zero_devices.c`: one publish now
+  advances the binaryfs sequence by two (odd while writing, even once the
+  value is consistent), so the test asserts `seq == 2` instead of `1`.
+
+## 2026-12-22 18:12 WIB
+
+### Handle zero-GPU calloc(0) (F11), nanosleep errors (F15), and O_CLOEXEC (F17)
+
+- `nvspeed.c`: `nv_init()` only treats a NULL device array as fatal when
+  `nv_device_count != 0`; `calloc(0, n)` may legally return NULL and zero
+  devices is a valid configuration.
+- `nvspeed.c`: `nv_mainloop()` checks `nanosleep()`: `EINTR` resumes the
+  remaining time (unless a signal set `nv_quit`), and an invalid interval
+  (`EINVAL`, e.g. `INTERVAL` with `tv_nsec >= 1e9`) is logged and replaced by
+  1 s instead of busy-looping at 100% CPU.
+- `nvspeed.c`: the temperature (`nv_temp_init`) and lock (`nv_mode_setup`)
+  descriptors are opened with `O_CLOEXEC` so children do not inherit them.
+- `test/include/nvspeed_fixture.h`: `nanosleep` is routed through a
+  `test_nanosleep()` wrapper (EINVAL for invalid timespecs, call/last-request
+  recording, optional immediate return) with the same reset hooks as the other
+  shims.
+- `test/unit/nvspeed/nvspeed/nv_init_zero_devices_calloc_null.c`,
+  `nv_mainloop_nanosleep_einval.c`, `nv_fd_cloexec.c`: new tests (NULL
+  `calloc(0)` with zero devices starts; an invalid interval is repaired; the
+  lock and temp descriptors carry `FD_CLOEXEC`).
+- `test/reproduce/f11-zero-gpu-calloc/`, `f15-nanosleep-einval/`,
+  `f17-cloexec/`: standalone repros with the before/after output.
+
+## 2026-12-22 16:53 WIB
+
+### Extend the opt-in invariant assertions
+
+- `nvspeed.c`: `NVSPEED_ASSERT` now also guards the curve-table accesses in
+  `nv_init()` (`NVSPEED_CURVE_LEN > 0` and the loop index), the
+  `nv`/`nv_device_count` pairing after `calloc()` (a zero-device `calloc(0)`
+  may legitimately return NULL) and in `nv_cleanup()`'s postcondition, the
+  published temperature range (0..999) before the IPC write and inside
+  `nv_temp_bfs_write()`, and the `global_fd_temp` descriptor returned by
+  `nv_temp_init()`. Assertions stay opt-in (`ENABLE_ASSERTS`), so release
+  behavior is unchanged.
+- `test/unit/nvspeed/nvspeed/nv_assert_failures.c`: abort cases for a
+  mainloop temperature above 999 and `nv_temp_bfs_write(1000)`, plus the 999
+  boundary exercised as a valid input.
+
+## 2026-12-22 16:44 WIB
+
+### Survive fanless GPUs (F8), fix the STEPDOWN curve check (F12), tighten signal tests
+
+- `nvspeed.c`: `nv_init()` now skips a GPU whose fan queries return
+  `NVML_ERROR_NOT_SUPPORTED` (fanless/laptop GPUs) instead of exiting; other
+  error codes stay fatal. `nv_mainloop()` still reads its temperature but
+  commands no fan speed (`num_fans == 0`), so the daemon starts and controls
+  the remaining GPUs.
+- `nvspeed.c`: the `STEPDOWN_MAX` guard uses the effective minimum fan speed
+  (`max(curve minimum, hardware minimum)`) instead of `curve[0]`, which
+  assumed a monotonic curve and rejected valid low-idle curves. `nv_step()`
+  already saturates at zero, so the guard now only rejects when the lowest
+  speed that can be commanded is itself below `STEPDOWN_MAX`.
+- `test/include/fake_nvml.h`: added `NVML_ERROR_NOT_SUPPORTED` and a
+  per-device `unsupported_mask` for the fan queries.
+- `test/unit/nvspeed/nvspeed/nv_init_fanless_device.c`,
+  `nv_init_low_idle_curve.c`: new tests (skip + no fan writes for the fanless
+  device; a low-idle curve starts). The STEPDOWN failure cases in
+  `nvspeed_fixture.h` and `test/integration/nvspeed/nvspeed/main_error_paths.c`
+  pin `min_speed = 0` so the guard is still exercised.
+- `test/unit/nvspeed/nvspeed/nv_sig_setup_installs_handlers.c`: asserts no
+  `SA_RESTART` and an empty mask for every installed handler, not just the
+  handler pointer.
+- `test/reproduce/f8-fanless-gpu/`, `test/reproduce/f12-stepdown-curve-min/`:
+  standalone repros showing exit status 1 before and 0 after the fixes.
+
 ## 2026-12-22 15:39 WIB
 
 ### Complete signal handling with sigaction (F10) and clean the notemp log (AUDIT-1)

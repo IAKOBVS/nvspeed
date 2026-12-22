@@ -30,7 +30,8 @@ test_spec_signal_lock_integration(void)
 		T_ASSERT(evidence != NULL);
 		T_ASSERT_STR(evidence, "1 1 1");
 		free(evidence);
-		T_ASSERT(access(path, F_OK) != 0);
+		/* The lock file persists; the flock is what gets released. */
+		T_ASSERT(access(path, F_OK) == 0);
 	}
 	return 0;
 }
