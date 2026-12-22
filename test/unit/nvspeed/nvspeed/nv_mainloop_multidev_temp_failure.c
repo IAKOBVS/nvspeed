@@ -45,6 +45,8 @@ test_spec_nv_mainloop_multidev_temp_failure(void)
 		for (unsigned int i = 0; i < 2; ++i) {
 			nv[i].device = nvml_fake_handle(i);
 			nv[i].speed_last = 0;
+			nv[i].speed_min = nvml_fake.min_speed;
+			nv[i].speed_max = nvml_fake.max_speed;
 			nv[i].num_fans = 1;
 		}
 		nv_device_count = 2;

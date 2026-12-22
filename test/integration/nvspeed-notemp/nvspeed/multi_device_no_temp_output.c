@@ -28,6 +28,8 @@ test_spec_multi_device_no_temp_output(void)
 		nv[i].device = nvml_fake_handle(i);
 		nv[i].num_fans = nvml_fake.num_fans[i];
 		nv[i].speed_last = 0;
+		nv[i].speed_min = nvml_fake.min_speed;
+		nv[i].speed_max = nvml_fake.max_speed;
 	}
 	nv_device_count = 2;
 	nv_inited = 0;

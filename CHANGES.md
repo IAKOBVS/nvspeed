@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-22 13:20 WIB
+
+### Clamp commanded fan speed to the hardware range (F4)
+
+- `nvspeed.c`: `nv_ty` now caches `speed_min`/`speed_max` from
+  `nvmlDeviceGetMinMaxFanSpeed()` (previously queried and discarded), and
+  `nv_mainloop()` clamps the stepped speed into that range before calling
+  `nvmlDeviceSetFanSpeed_v2()`.
+- Tests: `nv_mainloop_clamp_hw_range.c` covers the clamp; tests that build
+  device state by hand set the range; the curve-boundary test neutralizes it
+  because it covers indexing. `test/reproduce/f4-hw-fan-range/` demonstrates
+  the bug.
+
 ## 2026-12-21 23:58 WIB
 
 ### Unit tests for zero-device mainloop and CRLF curve name

@@ -21,6 +21,8 @@ test_spec_nv_mainloop_set_speed_partial_failure(void)
 			_exit(78);
 		nv[0].device = nvml_fake_handle(0);
 		nv[0].speed_last = 0;
+	nv[0].speed_min = nvml_fake.min_speed;
+	nv[0].speed_max = nvml_fake.max_speed;
 		nv[0].num_fans = 3;
 		nv_device_count = 1;
 		nv_ts.tv_sec = 0;

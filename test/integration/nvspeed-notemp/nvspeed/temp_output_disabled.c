@@ -16,6 +16,8 @@ test_spec_temp_output_disabled(void)
 	nv[0].device = nvml_fake_handle(0);
 	nv[0].num_fans = fans;
 	nv[0].speed_last = last;
+	nv[0].speed_min = nvml_fake.min_speed;
+	nv[0].speed_max = nvml_fake.max_speed;
 	nv_device_count = 1;
 	nv_inited = 0;
 	nv_quit = 0;

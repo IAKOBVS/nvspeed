@@ -460,6 +460,8 @@ test_setup_devices(unsigned int count, const unsigned int *last, const unsigned 
 		nv[i].device = nvml_fake_handle(i);
 		nv[i].speed_last = last[i];
 		nv[i].num_fans = fans[i];
+		nv[i].speed_min = nvml_fake.min_speed;
+		nv[i].speed_max = nvml_fake.max_speed;
 	}
 }
 

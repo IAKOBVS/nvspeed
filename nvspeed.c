@@ -123,6 +123,8 @@ typedef struct {
 	nvmlDevice_t device;
 	unsigned int num_fans;
 	unsigned int speed_last;
+	unsigned int speed_min;
+	unsigned int speed_max;
 } nv_ty;
 /**
  * @brief Heap array of per-GPU fan state.
@@ -456,6 +458,8 @@ nv_init(void)
 		if (nv_ret != NVML_SUCCESS)
 			DIE_GRACEFUL(nv_ret);
 		NVSPEED_ASSERT(min <= max);
+		nv[i].speed_min = min;
+		nv[i].speed_max = max;
 		DBG(fprintf(stderr, "Min speed for GPU%d: %d\n", i, min));
 		DBG(fprintf(stderr, "Max speed for GPU%d: %d\n", i, max));
 		nv_ret = nvmlDeviceGetFanSpeed(nv[i].device, &(nv[i].speed_last));
@@ -747,6 +751,11 @@ nv_mainloop(void)
 			speed = nv_temptospeed[curve_index];
 			DBG(fprintf(stderr, "%s:%d:%s: getting speed for GPU%d: %d.\n", __FILE__, __LINE__, ASSERT_FUNC, i, speed));
 			speed = nv_step(speed, nv[i].speed_last);
+			/* Never command a speed outside the fan's hardware range. */
+			if (speed < nv[i].speed_min)
+				speed = nv[i].speed_min;
+			else if (speed > nv[i].speed_max)
+				speed = nv[i].speed_max;
 			/* Avoid updating if speed has not changed. */
 			if (speed == nv[i].speed_last)
 				continue;

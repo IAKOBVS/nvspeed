@@ -15,6 +15,9 @@ test_spec_nv_mainloop_curve_boundaries(void)
 	for (unsigned int c = 0; c < 7; ++c) {
 		test_reset_all();
 		nv_temptospeed = curve;
+		/* This test covers curve indexing, not the hardware range. */
+		nvml_fake.min_speed = 0;
+		nvml_fake.max_speed = 255;
 		nvml_fake.temp[0] = temps[c];
 		test_setup_devices(1, &last, &fans);
 		test_run_loop(1);
