@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-22 15:39 WIB
+
+### Complete signal handling with sigaction (F10) and clean the notemp log (AUDIT-1)
+
+- `nvspeed.c`: `nv_sig_setup()` installs `nv_sig_handler` for SIGTERM, SIGINT,
+  SIGHUP and SIGQUIT with `sigaction()` (empty mask, no `SA_RESTART`) instead
+  of `signal()`, and ignores SIGPIPE so a closed IPC reader cannot kill the
+  daemon. SIGQUIT now runs the graceful cleanup instead of leaving the lock.
+- `test/include/nvspeed_fixture.h`: `sigaction` is routed through a
+  `test_sigaction()` wrapper (same failure injection counters as the old
+  `signal` wrapper); `build.py` saves/restores SIGQUIT and SIGPIPE around each
+  generated runner. Signal tests cover SIGQUIT and the ignored SIGPIPE.
+- `build.py`: `nvspeed-notemp-stderr.log` added to `TEST_TMP_FILES` so
+  `cleanup_test_tmpdir()` removes the log the notemp fixture writes
+  (AUDIT-1).
+- `test/reproduce/f10-signal-handling/`: shows SIGPIPE at `SIG_DFL` (child
+  killed by signal 13) and `SA_RESTART` set by `signal()` before the fix.
+
 ## 2026-12-22 14:05 WIB
 
 ### IPC temperature-write failures are non-fatal (F9)
@@ -64,6 +82,116 @@
   device state by hand set the range; the curve-boundary test neutralizes it
   because it covers indexing. `test/reproduce/f4-hw-fan-range/` demonstrates
   the bug.
+
+## 2026-12-22 12:37 WIB
+
+### Legacy NVML temperature variant (test/build tooling only)
+
+- `build.py`: new `test-legacy-nvml` command. It writes a
+  `.test/legacy-nvml/config.h` copy with `USE_NVML_DEVICEGETTEMPERATUREV` set
+  to 0 and pre-includes it, builds the suite into `.test/bin-legacy-nvml` via
+  `build-legacy-nvml.ninja`, then runs every group. Mirrors cfan's
+  `check-legacy-nvml` overlay; `run_tests` was split into `run_groups`.
+- Tests made API-agnostic so both variants pass: the temperature-call counter
+  in `nv_mainloop_immediate_increase.c` and the partial-state hook/failure
+  injection in `nv_mainloop_multidev_temp_failure.c`, and
+  `mainloop_temp_failure_no_temp.c` now sets both temperature failure flags.
+- `nv_mainloop_negative_temp.c` returns early under the legacy API: that API
+  reports an unsigned temperature, so the signed negative reading it guards
+  cannot be represented there.
+
+No production source, header or config was modified.
+
+## 2026-12-22 12:00 WIB
+
+### Zero-length write coverage (test-only)
+
+- `test/include/nvspeed_fixture.h`: new `test_write_zero` / `test_pwrite_zero`
+  switches make the wrapped `write`/`pwrite` return 0 without touching the fd;
+  both reset in `test_reset_all`.
+- `test/unit/nvspeed/nvspeed/nv_temp_write_pwrite_zero.c`: a zero return from
+  `pwrite` reaches the fatal path in `nv_temp_write`.
+- `test/unit/nvspeed/nvspeed/nv_puts_len_write_zero.c`: a zero return from
+  `write` fails `nv_puts_len`, closes the fd, and leaves an empty file.
+
+Test-only change: no production source, header, config or existing test was
+modified.
+
+## 2026-12-22 11:49 WIB
+
+### Extra coverage for binaryfs and cleanup edge cases (test-only)
+
+- `test/unit/nvspeed/nvspeed/nv_temp_bfs_write_busy.c`: a second writer
+  attaching while another process holds the binaryfs flock reaches the
+  `-EBUSY` fatal path in `nv_temp_bfs_write`.
+- `test/unit/nvspeed/nvspeed/nv_temp_bfs_write_eacces.c`: an existing counter
+  file without write permission reaches the `EACCES` fatal path.
+- `test/unit/nvspeed/nvspeed/nv_cleanup_zero_fans.c`: cleanup with devices
+  that report zero fans restores no policy, still shuts NVML down, and frees
+  the device array.
+
+Test-only change: no production source, header, config or existing test was
+modified.
+
+## 2026-12-22 10:53 WIB
+
+### Regression tests for reproduced daemon defects (test-only)
+
+Wires the `test/reproduce/` findings into the normal suite so a regression
+fails `python3 build.py test`:
+
+- **F1**: `test/integration/nvspeed/nvspeed/stale_lock_takeover.c` - a
+  SIGKILLed lock holder leaves the lock file behind; a new instance takes
+  over (the kernel released the flock) and replaces the stale curve metadata.
+  Rejection of a second live instance stays guarded by
+  `test_spec_nv_mode_setup_failure_paths`.
+- **F5**: `test/unit/nvspeed/nvspeed/nv_mainloop_negative_temp.c` - a -1 C
+  NVML reading is clamped to 0: the coldest curve entry is applied and 0 is
+  published through binaryfs (not `UINT_MAX` and the hottest entry).
+- **F6**: the custom-curve startup success case in
+  `test/unit/nvspeed/nvspeed/nv_assert_failures.c` (already in the working
+  tree) guards the fix.
+- **F16**: `test/unit/nvspeed/nvspeed/nv_cleanup_legacy_fd.c` - cleanup
+  closes the legacy temp fd, and a second cleanup does not call
+  `nvmlShutdown` again; idempotence in the binaryfs build is covered by
+  `test_spec_nv_cleanup_side_effects`.
+
+Test-only change: no production source, header, config or existing test was
+modified.
+
+## 2026-12-22 10:47 WIB
+
+### Fix reproduced daemon defects: stale lock, negative temp, custom curve, cleanup
+
+- **F1 (stale lock)**: `nv_mode_setup()` now takes a non-blocking `flock()`
+  on a process-lifetime fd instead of relying on `O_EXCL`. The kernel
+  releases the lock on any exit (including SIGKILL), so a killed daemon no
+  longer blocks restarts, while a second live instance still reports
+  "another instance is already running". A pre-existing lock also lets
+  startup remove the stale curve file. `nv_mode_cleanup()` closes the fd,
+  and `nv_sig_setup()` handles SIGQUIT like TERM/INT/HUP.
+- **F5 (negative temperature)**: the `nvmlDeviceGetTemperatureV` wrapper
+  clamps a negative signed reading to 0 before the unsigned cast, so the
+  mainloop no longer selects the hottest curve, commands 100% fan, or
+  publishes `UINT_MAX` through binaryfs.
+- **F6 (custom `FAN_CURVE_DEFAULT`)**: `nv_mode_setup()` tolerates `ENOENT`
+  from the curve `chmod` when no curve file was written, and the main
+  contract assert now only requires a non-NULL curve. A custom default
+  starts instead of aborting.
+- **F16 (cleanup)**: `nv_cleanup()` closes the legacy temp fd, resets
+  `nv_inited` and `nv_device_count`, and is idempotent (no second
+  `nvmlShutdown`).
+
+Files: `nvspeed.c`; tests updated where the old contract encoded the bug:
+`test/include/nvspeed_fixture.h`,
+`test/integration/nvspeed/nvspeed/main_failure_modes.c`,
+`test/integration/nvspeed/nvspeed/main_contract_aborts.c`,
+`test/unit/nvspeed/nvspeed/nv_assert_failures.c`,
+`test/unit/nvspeed/nvspeed/nv_cleanup_side_effects.c`,
+`test/unit/nvspeed/nvspeed/nv_nvmlDeviceGetTemperature_success.c`.
+
+Verified with `python3 build.py test` (6 binaries PASS) and the four
+`test/reproduce/` repros (all now show the corrected behavior).
 
 ## 2026-12-21 23:58 WIB
 

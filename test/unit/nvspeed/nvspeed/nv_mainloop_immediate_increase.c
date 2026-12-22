@@ -10,7 +10,11 @@ test_spec_nv_mainloop_immediate_increase(void)
 	nvml_fake.temp[0] = 60;
 	test_setup_devices(1, &last, &fans);
 	test_run_loop(1);
+#if USE_NVML_DEVICEGETTEMPERATUREV
 	T_ASSERT_EQ(nvml_fake.get_temp_v_calls, 1);
+#else
+	T_ASSERT_EQ(nvml_fake.get_temp_calls, 1);
+#endif
 	T_ASSERT_EQ(nvml_fake.set_speed_calls, 1);
 	T_ASSERT_EQ(nvml_fake.speed_calls[0].device, 0);
 	T_ASSERT_EQ(nvml_fake.speed_calls[0].fan, 0);

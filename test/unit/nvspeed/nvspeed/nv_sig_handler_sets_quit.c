@@ -4,7 +4,7 @@
 int
 test_spec_nv_sig_handler_sets_quit(void)
 {
-	const int signals[3] = {SIGTERM, SIGINT, SIGHUP};
+	const int signals[4] = {SIGTERM, SIGINT, SIGHUP, SIGQUIT};
 	test_reset_all();
 	nv_sig_setup();
 	for (unsigned int i = 0; i < LEN(signals); ++i) {

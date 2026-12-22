@@ -30,6 +30,10 @@ test_spec_nv_cleanup_side_effects(void)
 		            (unsigned int)NVML_FAN_POLICY_TEMPERATURE_CONTINOUS_SW);
 	}
 	T_ASSERT_EQ(nvml_fake.shutdown_calls, 1);
+	nv_cleanup();
+	T_ASSERT_EQ(nvml_fake.shutdown_calls, 1);
+	T_ASSERT_EQ(nvml_fake.set_policy_calls, 4);
+	T_ASSERT_EQ(nv_device_count, 0);
 	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, F_OK) != 0);
 	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS, F_OK) != 0);
 	T_ASSERT(access(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, F_OK) != 0);

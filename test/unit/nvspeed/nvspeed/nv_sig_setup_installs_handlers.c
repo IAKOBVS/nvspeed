@@ -12,5 +12,9 @@ test_spec_nv_sig_setup_installs_handlers(void)
 	T_ASSERT(sa.sa_handler == nv_sig_handler);
 	T_ASSERT_EQ(sigaction(SIGHUP, NULL, &sa), 0);
 	T_ASSERT(sa.sa_handler == nv_sig_handler);
+	T_ASSERT_EQ(sigaction(SIGQUIT, NULL, &sa), 0);
+	T_ASSERT(sa.sa_handler == nv_sig_handler);
+	T_ASSERT_EQ(sigaction(SIGPIPE, NULL, &sa), 0);
+	T_ASSERT(sa.sa_handler == SIG_IGN);
 	return 0;
 }

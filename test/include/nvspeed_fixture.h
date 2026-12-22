@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -57,6 +58,7 @@ static ssize_t (*const sys_pwrite_fn)(int, const void *, size_t, off_t) = pwrite
 static int (*const sys_close_fn)(int) = close;
 static int (*const sys_chmod_real_fn)(const char *, mode_t) = chmod;
 static void (*(*const sys_signal_fn)(int, void (*)(int)))(int) = signal;
+static int (*const sys_sigaction_fn)(int, const struct sigaction *, struct sigaction *) = sigaction;
 static void *(*const sys_calloc_fn)(size_t, size_t) = calloc;
 
 static int test_chmod_fail;
@@ -64,7 +66,9 @@ static int test_fchmod_fail;
 static int test_chmod_skip;
 static int test_ftruncate_fail;
 static int test_write_fail;
+static int test_write_zero;
 static int test_pwrite_fail;
+static int test_pwrite_zero;
 static int test_close_fail;
 static unsigned int test_write_max;
 static unsigned int test_pwrite_max;
@@ -87,6 +91,17 @@ static void
 	if (test_signal_fail_at && test_signal_calls == (unsigned int)test_signal_fail_at)
 		return SIG_ERR;
 	return sys_signal_fn(signum, handler);
+}
+
+static int
+test_sigaction(int signum, const struct sigaction *act, struct sigaction *oldact)
+{
+	++test_signal_calls;
+	if (test_signal_fail_at && test_signal_calls == (unsigned int)test_signal_fail_at) {
+		errno = EINVAL;
+		return -1;
+	}
+	return sys_sigaction_fn(signum, act, oldact);
 }
 
 static void *
@@ -136,6 +151,8 @@ static ssize_t
 test_write(int fd, const void *buf, size_t len)
 {
 	++test_write_calls;
+	if (test_write_zero)
+		return 0;
 	if (test_write_max && len > test_write_max)
 		len = test_write_max;
 	test_last_written_len = len < sizeof test_last_written ? len : sizeof test_last_written;
@@ -151,6 +168,8 @@ static ssize_t
 test_pwrite(int fd, const void *buf, size_t len, off_t off)
 {
 	++test_pwrite_calls;
+	if (test_pwrite_zero)
+		return 0;
 	if (test_pwrite_fail) {
 		errno = EIO;
 		return -1;
@@ -181,6 +200,7 @@ test_close(int fd)
 #define pwrite test_pwrite
 #define close test_close
 #define signal test_signal
+#define sigaction(signum, act, oldact) test_sigaction((signum), (act), (oldact))
 #define calloc test_calloc
 #if NVSPEED_TEST_GCOV
 /* Forked children leave through _Exit/_exit, which skip atexit: flush gcov
@@ -300,7 +320,9 @@ test_reset_all(void)
 	test_chmod_skip = 0;
 	test_ftruncate_fail = 0;
 	test_write_fail = 0;
+	test_write_zero = 0;
 	test_pwrite_fail = 0;
+	test_pwrite_zero = 0;
 	test_close_fail = 0;
 	test_signal_fail_at = 0;
 	test_signal_calls = 0;
@@ -581,9 +603,10 @@ test_mode_setup_failure_case(int which)
 		nv_temptospeed = nv_table_temptospeed_med;
 		nv_ret = NVML_ERROR_UNKNOWN;
 		if (which == 0) {
-			int fd = open(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, O_CREAT | O_EXCL | O_WRONLY, 0644);
-			if (fd >= 0)
-				close(fd);
+			static int held_fd;
+			held_fd = open(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, O_CREAT | O_RDWR, 0600);
+			if (held_fd < 0 || flock(held_fd, LOCK_EX | LOCK_NB) != 0)
+				_exit(79);
 		} else if (which == 1) {
 			nv_mode_cleanup();
 			if (sys_chmod_real_fn(NVSPEED_TEST_TMPDIR, 0555) != 0)

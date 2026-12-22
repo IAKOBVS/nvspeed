@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Sequence, cast
 
-USAGE: Final[str] = "usage: python3 build.py {build|test|all|clean|distclean|config|install|uninstall|spec-check|coverage|safety|asan-ubsan|help}"
+USAGE: Final[str] = "usage: python3 build.py {build|test|test-legacy-nvml|all|clean|distclean|config|install|uninstall|spec-check|coverage|safety|asan-ubsan|help}"
 TEST_TMP_DIRS: Final[tuple[str, ...]] = ("nvspeed-it", "nvspeed-print-it", "nvspeed-notemp")
 TEST_TMP_FILES: Final[tuple[str, ...]] = (
     "nvspeed-stderr.log",
@@ -21,6 +21,7 @@ TEST_TMP_FILES: Final[tuple[str, ...]] = (
     "nvspeed-ready",
     "nvspeed-print-stderr.log",
     "nvspeed-print-stdout.log",
+    "nvspeed-notemp-stderr.log",
 )
 TEST_TMP_PATTERNS: Final[tuple[str, ...]] = (
     "nvspeed-write-*",
@@ -78,6 +79,13 @@ COVERAGE_DROP_FLAGS: Final[frozenset[str]] = frozenset({"-O2", "-flto", "-fanaly
 COVERAGE_EXTRA_FLAGS: Final[tuple[str, ...]] = ("-O0", "-g", "--coverage")
 COVERAGE_DEFINES: Final[tuple[str, ...]] = ("-DNVSPEED_TEST_GCOV=1",)
 COVERAGE_FILTERS: Final[tuple[str, ...]] = ("nvspeed\\.c$", "nvspeed-print\\.c$")
+LEGACY_NVML_BIN_DIR: Final[Path] = Path(".test/bin-legacy-nvml")
+LEGACY_NVML_BUILD_DIR: Final[Path] = Path(".test/obj-legacy-nvml")
+LEGACY_NVML_NINJA: Final[str] = ".test/legacy-nvml/build.ninja"
+LEGACY_NVML_CONFIG: Final[Path] = Path(".test/legacy-nvml/config.h")
+LEGACY_NVML_DEFINE_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"(?m)^([ \t]*#[ \t]*define[ \t]+USE_NVML_DEVICEGETTEMPERATUREV[ \t]+)1([ \t]*)$"
+)
 COVERAGE_BIN_DIR: Final[Path] = Path(".coverage/bin")
 COVERAGE_BUILD_DIR: Final[Path] = Path(".coverage/obj")
 COVERAGE_NINJA: Final[str] = "build-coverage.ninja"
@@ -266,11 +274,15 @@ def write_generated_runners(
                 "\tstruct sigaction saved_term;",
                 "\tstruct sigaction saved_int;",
                 "\tstruct sigaction saved_hup;",
+                "\tstruct sigaction saved_quit;",
+                "\tstruct sigaction saved_pipe;",
                 "",
                 "\tsetvbuf(stdout, NULL, _IONBF, 0);",
                 "\t(void)sigaction(SIGTERM, NULL, &saved_term);",
                 "\t(void)sigaction(SIGINT, NULL, &saved_int);",
                 "\t(void)sigaction(SIGHUP, NULL, &saved_hup);",
+                "\t(void)sigaction(SIGQUIT, NULL, &saved_quit);",
+                "\t(void)sigaction(SIGPIPE, NULL, &saved_pipe);",
             ]
         )
         for case in group.cases:
@@ -280,6 +292,8 @@ def write_generated_runners(
                 "\t(void)sigaction(SIGTERM, &saved_term, NULL);",
                 "\t(void)sigaction(SIGINT, &saved_int, NULL);",
                 "\t(void)sigaction(SIGHUP, &saved_hup, NULL);",
+                "\t(void)sigaction(SIGQUIT, &saved_quit, NULL);",
+                "\t(void)sigaction(SIGPIPE, &saved_pipe, NULL);",
                 f'\tputs("{group.slug} tests: PASS");',
                 "\treturn 0;",
                 "}",
@@ -654,8 +668,7 @@ def run_binary(root: Path, name: str) -> tuple[int, int, int]:
     return result.returncode, ok_lines, pass_lines
 
 
-def run_tests(root: Path) -> int:
-    groups = discover_test_groups(root)
+def run_groups(root: Path, groups: Sequence[TestGroup], label: str) -> int:
     total_ok = 0
     total_pass = 0
     for group in groups:
@@ -668,11 +681,60 @@ def run_tests(root: Path) -> int:
             print(f"build.py: {binary} failed with exit code {code}", file=sys.stderr)
             return code
     print(
-        f"test summary: {len(groups)} binaries, {total_ok} ok lines, "
+        f"{label} summary: {len(groups)} binaries, {total_ok} ok lines, "
         f"{total_pass} PASS lines",
         flush=True,
     )
     return 0
+
+
+def run_tests(root: Path) -> int:
+    return run_groups(root, discover_test_groups(root), "test")
+
+
+def legacy_nvml_config(root: Path) -> Path:
+    """Write the config.h variant that selects the legacy NVML temperature API."""
+    text = (root / "config.h").read_text(encoding="utf-8")
+    rewritten, count = LEGACY_NVML_DEFINE_PATTERN.subn(r"\g<1>0\g<2>", text)
+    if count != 1:
+        raise ValueError(
+            "config.h: expected one USE_NVML_DEVICEGETTEMPERATUREV definition"
+        )
+    path = root / LEGACY_NVML_CONFIG
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(rewritten, encoding="utf-8")
+    return path
+
+
+def run_legacy_nvml(root: Path, ninja: str) -> int:
+    variant_config = legacy_nvml_config(root)
+    cflags, cppflags, ldflags = build_flags(profile())
+    cppflags = ["-include", str(variant_config), *cppflags]
+    tmp_root = test_tmpdir()
+    groups = relocate_groups(
+        discover_test_groups(root), LEGACY_NVML_BIN_DIR, LEGACY_NVML_BUILD_DIR
+    )
+    write_ninja(
+        root,
+        compiler_tokens(),
+        ccache_launcher(),
+        cflags,
+        cppflags,
+        ldflags,
+        tmp_root,
+        ninja_name=LEGACY_NVML_NINJA,
+        groups=groups,
+        production=False,
+        write_db=False,
+    )
+    shutil.rmtree(root / LEGACY_NVML_BUILD_DIR, ignore_errors=True)
+    shutil.rmtree(root / LEGACY_NVML_BIN_DIR, ignore_errors=True)
+    code = run_ninja(root, ninja, "test-binaries", LEGACY_NVML_NINJA)
+    if code != 0:
+        return code
+    result = run_groups(root, groups, "test-legacy-nvml")
+    cleanup_test_tmpdir(tmp_root)
+    return result
 
 
 def cleanup_test_tmpdir(tmpdir: Path) -> None:
@@ -996,6 +1058,13 @@ def main(argv: Sequence[str]) -> int:
                 print("build.py: ninja not found in PATH", file=sys.stderr)
                 return 1
             return run_sanitizers(root, ninja)
+        if command == "test-legacy-nvml":
+            ensure_config(root)
+            ninja = shutil.which("ninja")
+            if ninja is None:
+                print("build.py: ninja not found in PATH", file=sys.stderr)
+                return 1
+            return run_legacy_nvml(root, ninja)
         if command not in NINJA_COMMANDS:
             print(f"build.py: unknown command: {command}", file=sys.stderr)
             print(USAGE, file=sys.stderr)

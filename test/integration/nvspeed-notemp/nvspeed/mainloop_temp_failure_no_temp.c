@@ -16,6 +16,7 @@ test_spec_mainloop_temp_failure_no_temp(void)
 			_exit(77);
 		nvml_fake_reset();
 		nvml_fake.temp[0] = 60;
+		nvml_fake.fail_temp = 1;
 		nvml_fake.fail_temp_v = 1;
 		nv = calloc(1, sizeof(*nv));
 		if (!nv)

@@ -13,6 +13,7 @@
 #include <string.h>
 #include <signal.h>
 #include <time.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 
 #include "macros.h"
@@ -77,7 +78,8 @@ nv_nvmlDeviceGetTemperature(nvmlDevice_t device, nvmlTemperatureSensors_t sensor
 	tmp.sensorType = sensorType;
 	tmp.version = nvmlTemperature_v1;
 	const nvmlReturn_t ret = nvmlDeviceGetTemperatureV(device, &tmp);
-	*temp = (unsigned int)tmp.temperature;
+	/* NVML reports Celsius as a signed int; a negative reading is invalid. */
+	*temp = tmp.temperature < 0 ? 0 : (unsigned int)tmp.temperature;
 	return ret;
 #else
 	return nvmlDeviceGetTemperature(device, sensorType, temp);
@@ -205,6 +207,7 @@ static nvmlReturn_t nv_ret = NVML_SUCCESS;
  * @anchor spec_global_nv_quit
  */
 static volatile sig_atomic_t nv_quit;
+static int nv_fd_lock = -1;
 
 #if NVSPEED_TEMP_BFS
 /**
@@ -282,6 +285,10 @@ nv_mode_cleanup(void)
 	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS);
 	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
 	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_LOCK);
+	if (nv_fd_lock >= 0) {
+		(void)close(nv_fd_lock);
+		nv_fd_lock = -1;
+	}
 	(void)rmdir(NVSPEED_PATH);
 }
 
@@ -310,6 +317,12 @@ nv_cleanup(void)
 {
 #if NVSPEED_TEMP_BFS
 	bfs_writer_close(&global_bfs_temp);
+#elif NVSPEED_PRINT_TEMP
+	if (global_fd_temp >= 0) {
+		close(global_fd_temp);
+		global_fd_temp = -1;
+	}
+	global_temp_old_sz = 0;
 #endif
 	if (nv_inited) {
 		if (nv) {
@@ -322,12 +335,14 @@ nv_cleanup(void)
 				}
 		}
 		nvmlShutdown();
+		nv_inited = 0;
 	}
 	/* Release the runtime files and the single-instance lock last: a second
 	 * instance must not start while this one is still resetting the fans. */
 	nv_mode_cleanup();
 	free(nv);
 	nv = NULL;
+	nv_device_count = 0;
 	NVSPEED_ASSERT(nv == NULL);
 }
 
@@ -391,8 +406,9 @@ nv_sig_handler(int signum)
 /**
  * @brief nv_sig_setup: install signal handlers for graceful daemon shutdown.
  *
- * Registers nv_sig_handler for SIGTERM, SIGINT, and SIGHUP. On registration
- * failure it exits through DIE_GRACEFUL.
+ * Registers nv_sig_handler for SIGTERM, SIGINT, SIGHUP, and SIGQUIT with
+ * sigaction, and ignores SIGPIPE so a closed reader cannot kill the daemon.
+ * On registration failure it exits through DIE_GRACEFUL.
  *
  * @pre Global nv_ret contains the current NVML status for graceful failure reporting.
  *
@@ -409,11 +425,21 @@ nv_sig_handler(int signum)
 static void
 nv_sig_setup(void)
 {
-	if (unlikely(signal(SIGTERM, nv_sig_handler) == SIG_ERR))
+	struct sigaction sa;
+
+	memset(&sa, 0, sizeof sa);
+	sigemptyset(&sa.sa_mask);
+	sa.sa_handler = nv_sig_handler;
+	if (unlikely(sigaction(SIGTERM, &sa, NULL) == -1))
 		DIE_GRACEFUL(nv_ret);
-	if (unlikely(signal(SIGINT, nv_sig_handler) == SIG_ERR))
+	if (unlikely(sigaction(SIGINT, &sa, NULL) == -1))
 		DIE_GRACEFUL(nv_ret);
-	if (unlikely(signal(SIGHUP, nv_sig_handler) == SIG_ERR))
+	if (unlikely(sigaction(SIGHUP, &sa, NULL) == -1))
+		DIE_GRACEFUL(nv_ret);
+	if (unlikely(sigaction(SIGQUIT, &sa, NULL) == -1))
+		DIE_GRACEFUL(nv_ret);
+	sa.sa_handler = SIG_IGN;
+	if (unlikely(sigaction(SIGPIPE, &sa, NULL) == -1))
 		DIE_GRACEFUL(nv_ret);
 }
 
@@ -671,7 +697,7 @@ nv_temp_write(int fd, unsigned int temp, unsigned int *old_temp_len)
  * @pre global_bfs_temp was opened by nv_mainloop; temp is a plausible GPU temperature.
  * @param unsigned int temp Temperature in degrees Celsius.
  *
- * @return int Returns 0 on success; fatal write errors terminate via DIE_GRACEFUL.
+ * @return int Returns 0 on success and -1 on write failure (logged; the next loop retries).
  * @post On success, the shared counter holds temp.
  * @par Side Effects:
  *   Creates/maps the counter file if needed and stores the atomic value.
@@ -842,19 +868,22 @@ nv_puts_len(const char *filename, int oflag, const char *buf, unsigned int len)
 /**
  * @brief nv_mode_setup: create runtime directory, lock file, and curve metadata.
  *
- * Ensures NVSPEED_PATH exists, creates an exclusive lock file, writes the active
- * curve name when medium/high is selected, and chmods the curve file.
+ * Ensures NVSPEED_PATH exists, takes an advisory lock on the lock file, writes
+ * the active curve name when medium/high is selected, and chmods the curve file
+ * when it exists.
  *
  * @pre nv_temptospeed points to default/medium/high curve table.
  *
  * @return void No value is returned on success.
- * @post On success, runtime directory/lock/curve metadata exist; on failure, process exits.
+ * @post On success, the runtime directory and locked lock file exist, with curve
+ *   metadata for the medium/high tables; on failure, process exits.
  * @par Side Effects:
  *   Creates directory/files, writes files, changes permissions, prints errors, may exit.
  * @par Threading and Reentrancy:
  *   Not thread-safe; intended for single-instance startup.
  *
- * @note The exclusive lock file prevents multiple nvspeed instances.
+ * @note The advisory lock is released by the kernel when the process exits, so a
+ *   killed daemon cannot leave a stale lock behind.
  * @anchor spec_nv_mode_setup
  */
 static void
@@ -866,10 +895,21 @@ nv_mode_setup(void)
 		perror("");
 		exit(EXIT_FAILURE);
 	}
-	if (unlikely(nv_puts_len(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, O_CREAT | O_EXCL, "", 0) == -1)) {
+	const int lock_existed = access(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, F_OK) == 0;
+	nv_fd_lock = open(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
+	if (unlikely(nv_fd_lock == -1)) {
+		fprintf(stderr, "nvspeed: can't open %s: ", NVSPEED_PATH "/" NVSPEED_FILE_LOCK);
+		perror("");
+		exit(EXIT_FAILURE);
+	}
+	if (unlikely(flock(nv_fd_lock, LOCK_EX | LOCK_NB) != 0)) {
+		close(nv_fd_lock);
+		nv_fd_lock = -1;
 		fprintf(stderr, "nvspeed: another instance is already running.\n");
 		exit(EXIT_FAILURE);
 	}
+	if (lock_existed)
+		(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
 	if (nv_temptospeed == nv_table_temptospeed_med) {
 		if (unlikely(nv_puts_len(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, O_CREAT | O_EXCL, S_LITERAL("medium\n")) == -1)) {
 			fprintf(stderr, "nvspeed: can't write to %s.\n", NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
@@ -881,7 +921,7 @@ nv_mode_setup(void)
 			nv_exit(nv_ret);
 		}
 	}
-	if (unlikely(chmod(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) == -1)) {
+	if (unlikely(chmod(NVSPEED_PATH "/" NVSPEED_FILE_CURVE, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) == -1 && errno != ENOENT)) {
 		fprintf(stderr, "nvspeed: can't chmod %s.\n", NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
 		nv_exit(nv_ret);
 	}
@@ -950,7 +990,7 @@ main(int argc, char **argv)
 			exit(EXIT_FAILURE);
 		}
 	}
-	NVSPEED_ASSERT(nv_temptospeed == nv_table_temptospeed_med || nv_temptospeed == nv_table_temptospeed_high);
+	NVSPEED_ASSERT(nv_temptospeed != NULL);
 	nv_mode_setup();
 	if (unlikely(nv_init() != 0))
 		DIE_GRACEFUL(nv_ret);

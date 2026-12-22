@@ -84,8 +84,8 @@ test_spec_main_contract_aborts(void)
 	           (void)NVSPEED_TEST_PRODUCTION_MAIN(-1, argv_one));
 	ABORT_CASE("integration main null argv",
 	           (void)NVSPEED_TEST_PRODUCTION_MAIN(0, NULL));
-	ABORT_CASE("integration main custom curve",
-	           nv_temptospeed = test_low_curve;
+	ABORT_CASE("integration main null curve",
+	           nv_temptospeed = NULL;
 	           (void)NVSPEED_TEST_PRODUCTION_MAIN(1, argv_one));
 	return 0;
 }

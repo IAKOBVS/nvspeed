@@ -4,7 +4,7 @@
 int
 test_spec_nv_sig_setup_failure_paths(void)
 {
-	for (unsigned int which = 1; which <= 3; ++which) {
+	for (unsigned int which = 1; which <= 5; ++which) {
 		pid_t pid;
 		test_reset_all();
 		pid = fork();

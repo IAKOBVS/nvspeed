@@ -71,9 +71,21 @@ test_spec_nv_assert_failures(void)
 	           (void)NVSPEED_TEST_PRODUCTION_MAIN(-1, argv_one));
 	ABORT_CASE("main null argv",
 	           (void)NVSPEED_TEST_PRODUCTION_MAIN(0, NULL));
-	ABORT_CASE("main unknown curve",
-	           nv_temptospeed = test_low_curve;
+	ABORT_CASE("main null curve",
+	           nv_temptospeed = NULL;
 	           (void)NVSPEED_TEST_PRODUCTION_MAIN(1, argv_one));
+
+	/* A custom default curve is valid: startup succeeds instead of aborting. */
+	test_reset_all();
+	{
+		unsigned char custom_curve[NVSPEED_CURVE_LEN];
+		memset(custom_curve, nv_table_temptospeed_med[0], sizeof custom_curve);
+		nv_temptospeed = custom_curve;
+		nv_ts.tv_sec = 0;
+		nv_ts.tv_nsec = 0;
+		nv_quit = 1;
+		T_ASSERT_EQ(NVSPEED_TEST_PRODUCTION_MAIN(1, argv_one), EXIT_SUCCESS);
+	}
 
 	/* Zero devices with no device array covers the short-circuited
 	 * nv_device_count == 0 side of the mainloop contract. */

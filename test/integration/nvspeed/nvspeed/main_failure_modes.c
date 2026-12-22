@@ -50,9 +50,17 @@ test_main_failure(int which)
 		nvml_fake_reset();
 		nv_ts.tv_sec = 0;
 		nv_ts.tv_nsec = 0;
+		if (which == 0) {
+			int lock_fd = open(NVSPEED_PATH "/" NVSPEED_FILE_LOCK, O_RDWR);
+			if (lock_fd < 0 || flock(lock_fd, LOCK_EX | LOCK_NB) != 0)
+				_exit(79);
+		}
 		switch (which) {
 		case 2:
 			nvml_fake.fail_init = 1;
+			break;
+		case 3:
+			nvml_fake.temp_hook = test_quit_after_read;
 			break;
 		case 4:
 			nvml_fake.fail_handle = 1;

@@ -4,7 +4,11 @@
 static void
 test_record_partial_state(void)
 {
+#if USE_NVML_DEVICEGETTEMPERATUREV
 	if (nvml_fake.get_temp_v_calls == 2) {
+#else
+	if (nvml_fake.get_temp_calls == 2) {
+#endif
 		int fd = open(TEST_EVIDENCE, O_CREAT | O_TRUNC | O_WRONLY, 0644);
 		char text[32];
 		int n;
@@ -37,7 +41,11 @@ test_spec_nv_mainloop_multidev_temp_failure(void)
 		nvml_fake.temp[1] = 70;
 		nvml_fake.num_fans[0] = 1;
 		nvml_fake.num_fans[1] = 1;
+#if USE_NVML_DEVICEGETTEMPERATUREV
 		nvml_fake.fail_temp_v_after = 1;
+#else
+		nvml_fake.fail_temp_after = 1;
+#endif
 		nvml_fake.temp_hook = test_record_partial_state;
 		nv = calloc(2, sizeof(*nv));
 		if (!nv)
