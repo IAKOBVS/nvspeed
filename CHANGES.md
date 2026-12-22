@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-22 13:57 WIB
+
+### Compile-time check for fan curve table lengths (F7)
+
+- `nvspeed.c`: after `NVSPEED_CURVE_LEN`, negative-length array typedefs
+  require the high and default tables to have the medium table's length;
+  `nvspeed-print.c` does the same for `table_len`. A mismatched `config.h`
+  now fails to compile instead of indexing a shorter table out of bounds
+  (or silently truncating a longer one) at run time.
+- `test/reproduce/f7-curve-len/`: AddressSanitizer repro that indexes a
+  table one entry shorter than the medium table using `NVSPEED_CURVE_LEN`.
+
 ## 2026-12-22 13:30 WIB
 
 ### Release the single-instance lock after NVML teardown (AUDIT-3)

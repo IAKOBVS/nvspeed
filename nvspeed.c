@@ -104,6 +104,10 @@ static const unsigned char *nv_temptospeed = FAN_CURVE_DEFAULT;
 /* All fan curve tables are indexed by temperature in whole degrees Celsius
  * and must have the same length as the medium table. */
 #define NVSPEED_CURVE_LEN LEN(nv_table_temptospeed_med)
+typedef char nv_curve_len_high_must_match_medium[
+	LEN(nv_table_temptospeed_high) == NVSPEED_CURVE_LEN ? 1 : -1];
+typedef char nv_curve_len_default_must_match_medium[
+	LEN(FAN_CURVE_DEFAULT) == NVSPEED_CURVE_LEN ? 1 : -1];
 /* Global variables */
 /**
  * @brief Per-GPU fan control state discovered by nv_init.

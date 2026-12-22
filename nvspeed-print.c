@@ -20,6 +20,10 @@
  * @anchor spec_macro_table_len
  */
 #define table_len sizeof(nv_table_temptospeed_med)
+typedef char nv_print_curve_len_high_must_match_medium[
+	sizeof(nv_table_temptospeed_high) == table_len ? 1 : -1];
+typedef char nv_print_curve_len_default_must_match_medium[
+	sizeof(FAN_CURVE_DEFAULT) == table_len ? 1 : -1];
 /**
  * @brief Alias for the medium fan curve table.
  *
