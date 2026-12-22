@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-22 13:26 WIB
+
+### Refuse a symlinked legacy temp file and fchmod the opened fd (AUDIT-2)
+
+- `nvspeed.c`: `nv_temp_init()` opens `NVSPEED_FILE_TEMP` with `O_NOFOLLOW`
+  and applies the 0644 mode with `fchmod()` on the returned fd instead of
+  `chmod()` on the path. A symlink planted in the world-writable runtime
+  directory is refused and cannot redirect the root daemon's chmod or writes.
+- Test tooling: the fixture wraps `fchmod` (`test_fchmod_fail`) and
+  `nv_temp_init_chmod_failure.c` injects the failure there.
+  `test/reproduce/audit-legacy-temp-symlink/` demonstrates the attack.
+
 ## 2026-12-22 13:20 WIB
 
 ### Clamp commanded fan speed to the hardware range (F4)

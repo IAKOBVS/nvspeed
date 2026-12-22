@@ -50,6 +50,7 @@
 #	pragma GCC diagnostic ignored "-Wunused-variable"
 #endif
 static int (*const sys_chmod_fn)(const char *, mode_t) = chmod;
+static int (*const sys_fchmod_fn)(int, mode_t) = fchmod;
 static int (*const sys_ftruncate_fn)(int, off_t) = ftruncate;
 static ssize_t (*const sys_write_fn)(int, const void *, size_t) = write;
 static ssize_t (*const sys_pwrite_fn)(int, const void *, size_t, off_t) = pwrite;
@@ -59,6 +60,7 @@ static void (*(*const sys_signal_fn)(int, void (*)(int)))(int) = signal;
 static void *(*const sys_calloc_fn)(size_t, size_t) = calloc;
 
 static int test_chmod_fail;
+static int test_fchmod_fail;
 static int test_chmod_skip;
 static int test_ftruncate_fail;
 static int test_write_fail;
@@ -93,6 +95,16 @@ test_calloc(size_t count, size_t size)
 	if (test_calloc_fail)
 		return NULL;
 	return sys_calloc_fn(count, size);
+}
+
+static int
+test_fchmod(int fd, mode_t mode)
+{
+	if (test_fchmod_fail) {
+		errno = EACCES;
+		return -1;
+	}
+	return sys_fchmod_fn(fd, mode);
 }
 
 static int
@@ -163,6 +175,7 @@ test_close(int fd)
 
 
 #define chmod test_chmod
+#define fchmod test_fchmod
 #define ftruncate test_ftruncate
 #define write test_write
 #define pwrite test_pwrite
@@ -200,6 +213,7 @@ test_gcov__exit(int code)
 #undef write
 #undef ftruncate
 #undef chmod
+#undef fchmod
 #define TEST_ERR NVSPEED_TEST_TMPDIR "/nvspeed-stderr.log"
 #define TEST_EVIDENCE NVSPEED_TEST_TMPDIR "/nvspeed-evidence"
 #define TEST_CLI_STDOUT NVSPEED_TEST_TMPDIR "/nvspeed-cli-stdout"
@@ -282,6 +296,7 @@ test_reset_all(void)
 	mkdir(NVSPEED_PATH, 0755);
 	nvml_fake_reset();
 	test_chmod_fail = 0;
+	test_fchmod_fail = 0;
 	test_chmod_skip = 0;
 	test_ftruncate_fail = 0;
 	test_write_fail = 0;

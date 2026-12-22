@@ -7,7 +7,7 @@ test_spec_nv_temp_init_chmod_failure(void)
 {
 	pid_t pid;
 	test_reset_all();
-	test_chmod_fail = 1;
+	test_fchmod_fail = 1;
 	pid = fork();
 	T_ASSERT(pid >= 0);
 	if (pid == 0) {

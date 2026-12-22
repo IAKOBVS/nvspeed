@@ -578,7 +578,7 @@ c_utoa_lt3_p(unsigned int num, char *buf)
 static int
 nv_temp_init(void)
 {
-	int fd = open(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, O_CREAT | O_WRONLY,
+	int fd = open(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, O_CREAT | O_WRONLY | O_NOFOLLOW,
 	              S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
 	NVSPEED_ASSERT(fd >= -1);
 	if (unlikely(fd < 0)) {
@@ -586,7 +586,7 @@ nv_temp_init(void)
 		return -1;
 	}
 	NVSPEED_ASSERT(fd >= 0);
-	if (unlikely(chmod(NVSPEED_PATH "/" NVSPEED_FILE_TEMP, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) == -1)) {
+	if (unlikely(fchmod(fd, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH) == -1)) {
 		fprintf(stderr, "nvspeed: can't chmod %s.\n", NVSPEED_PATH "/" NVSPEED_FILE_TEMP);
 		DIE_GRACEFUL(nv_ret);
 	}
