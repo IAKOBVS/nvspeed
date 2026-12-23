@@ -21,7 +21,9 @@ test_spec_nv_mainloop_bfs_seq_heartbeat(void)
 	test_run_loop(2);
 	T_ASSERT_EQ(test_bfs_read_seq(&value, &seq2), 0);
 	T_ASSERT_EQ(value, 40);
-	T_ASSERT(seq2 > seq1);
+	/* seq is for equality comparison only (no ordering guarantee): a
+	 * changed seq is what proves the writer published again. */
+	T_ASSERT(seq2 != seq1);
 	test_free_devices();
 	return 0;
 }

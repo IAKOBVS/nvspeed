@@ -74,6 +74,10 @@ BASE_CFLAGS: Final[tuple[str, ...]] = (
     "-Wwrite-strings",
 )
 PROFILES: Final[frozenset[str]] = frozenset({"dev", "release"})
+# Test binaries are short-lived and never shipped: keep the production flags
+# (including -flto/-fanalyzer) for real builds, but drop the expensive ones
+# here so a test compile does not spawn a multi-GB lto1 or analyzer process.
+TEST_DROP_FLAGS: Final[frozenset[str]] = frozenset({"-flto", "-fanalyzer"})
 DEV_DROP_FLAGS: Final[frozenset[str]] = frozenset({"-flto", "-fanalyzer", "-march=native"})
 COVERAGE_DROP_FLAGS: Final[frozenset[str]] = frozenset({"-O2", "-flto", "-fanalyzer", "-march=native"})
 COVERAGE_EXTRA_FLAGS: Final[tuple[str, ...]] = ("-O0", "-g", "--coverage")
@@ -246,7 +250,7 @@ def discover_test_groups(root: Path) -> tuple[TestGroup, ...]:
                 raise ValueError(f"expected one matching test_spec function: {rel}")
             if STATIC_TEST_DEF_PATTERN.search(text):
                 raise ValueError(f"test function must not be static: {rel}")
-            key = parts[:-2]
+            key = parts[:-1]
             grouped.setdefault(key, []).append(
                 TestCase(path.relative_to(root), definitions[0])
             )
@@ -470,9 +474,11 @@ def c_string(value: str) -> str:
 
 def test_tmpdir() -> Path:
     value = os.environ.get(TMPDIR_ENV)
-    path = Path(value) if value else Path(tempfile.gettempdir()) / f"nvspeed-tests-{os.getuid()}"
-    path.mkdir(parents=True, exist_ok=True)
-    return path.resolve()
+    if value:
+        path = Path(value)
+        path.mkdir(parents=True, exist_ok=True)
+        return path.resolve()
+    return Path(tempfile.mkdtemp(prefix=f"nvspeed-tests-{os.getuid()}-")).resolve()
 
 
 def build_flags(selected_profile: str) -> tuple[list[str], list[str], list[str]]:
@@ -526,7 +532,9 @@ def write_ninja(
     selected = discover_test_groups(root) if groups is None else groups
     write_generated_runners(root, selected)
     test_flags = [
-        flag for flag in cflags if not flag.startswith("-DNDEBUG")
+        flag
+        for flag in cflags
+        if not flag.startswith("-DNDEBUG") and flag not in TEST_DROP_FLAGS
     ] + [
         "-DENABLE_ASSERTS",
         f"-DNVSPEED_TEST_TMPDIR={c_string(str(tmpdir))}",
@@ -578,7 +586,7 @@ def write_ninja(
     test_objects: list[str] = []
     group_binaries: list[str] = []
     for group in selected:
-        flags = list(test_flags) + list(GROUP_EXTRA_FLAGS.get(group.key, ()))
+        flags = list(test_flags) + list(GROUP_EXTRA_FLAGS.get(group.key[:2], ()))
         group_objects: list[str] = []
         for case in group.cases:
             obj = group.object_dir / f"{case.source.stem}.o"
@@ -691,6 +699,22 @@ def run_tests(root: Path) -> int:
     return run_groups(root, discover_test_groups(root), "test")
 
 
+def run_tooling_tests(root: Path) -> int:
+    return run_status(
+        [
+            sys.executable,
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "test/tooling",
+            "-t",
+            "test/tooling",
+        ],
+        root,
+    )
+
+
 def legacy_nvml_config(root: Path) -> Path:
     """Write the config.h variant that selects the legacy NVML temperature API."""
     text = (root / "config.h").read_text(encoding="utf-8")
@@ -729,14 +753,18 @@ def run_legacy_nvml(root: Path, ninja: str) -> int:
     shutil.rmtree(root / LEGACY_NVML_BUILD_DIR, ignore_errors=True)
     shutil.rmtree(root / LEGACY_NVML_BIN_DIR, ignore_errors=True)
     code = run_ninja(root, ninja, "test-binaries", LEGACY_NVML_NINJA)
-    if code != 0:
-        return code
-    result = run_groups(root, groups, "test-legacy-nvml")
-    cleanup_test_tmpdir(tmp_root)
-    return result
+    try:
+        if code != 0:
+            return code
+        return run_groups(root, groups, "test-legacy-nvml")
+    finally:
+        cleanup_test_tmpdir(tmp_root)
 
 
 def cleanup_test_tmpdir(tmpdir: Path) -> None:
+    if not os.environ.get(TMPDIR_ENV):
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        return
     try:
         os.chmod(tmpdir, 0o755)
     except OSError:
@@ -819,17 +847,19 @@ def run_coverage(root: Path, ninja: str) -> int:
     shutil.rmtree(root / COVERAGE_BUILD_DIR, ignore_errors=True)
     shutil.rmtree(root / COVERAGE_BIN_DIR, ignore_errors=True)
     code = run_ninja(root, ninja, "test-binaries", COVERAGE_NINJA)
-    if code != 0:
-        return code
-    for group in groups:
-        binary = str(group.binary)
-        print(f"=== {binary} ===", flush=True)
-        code, _, _ = run_binary(root, binary)
+    try:
         if code != 0:
-            print(f"build.py: {binary} failed with exit code {code}", file=sys.stderr)
             return code
-    cleanup_test_tmpdir(tmp_root)
-    return gcovr_report(root)
+        for group in groups:
+            binary = str(group.binary)
+            print(f"=== {binary} ===", flush=True)
+            code, _, _ = run_binary(root, binary)
+            if code != 0:
+                print(f"build.py: {binary} failed with exit code {code}", file=sys.stderr)
+                return code
+        return gcovr_report(root)
+    finally:
+        cleanup_test_tmpdir(tmp_root)
 
 
 def run_safety(root: Path) -> int:
@@ -885,17 +915,19 @@ def run_sanitizers(root: Path, ninja: str) -> int:
     shutil.rmtree(root / SANITIZER_BUILD_DIR, ignore_errors=True)
     shutil.rmtree(root / SANITIZER_BIN_DIR, ignore_errors=True)
     code = run_ninja(root, ninja, "test-binaries", SANITIZER_NINJA)
-    if code != 0:
-        return code
-    for group in groups:
-        binary = str(group.binary)
-        print(f"=== {binary} ===", flush=True)
-        code, _, _ = run_binary(root, binary)
+    try:
         if code != 0:
-            print(f"build.py: {binary} failed with exit code {code}", file=sys.stderr)
             return code
-    cleanup_test_tmpdir(tmp_root)
-    return 0
+        for group in groups:
+            binary = str(group.binary)
+            print(f"=== {binary} ===", flush=True)
+            code, _, _ = run_binary(root, binary)
+            if code != 0:
+                print(f"build.py: {binary} failed with exit code {code}", file=sys.stderr)
+                return code
+        return 0
+    finally:
+        cleanup_test_tmpdir(tmp_root)
 
 
 def spec_check(root: Path) -> int:
@@ -1091,6 +1123,8 @@ def main(argv: Sequence[str]) -> int:
         if command == "test":
             code = run_ninja(root, ninja, "test-binaries")
             result = code if code != 0 else run_tests(root)
+            if result == 0:
+                result = run_tooling_tests(root)
             cleanup_test_tmpdir(tmp_root)
             return result
         if command == "all":

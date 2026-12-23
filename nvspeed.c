@@ -261,17 +261,30 @@ static unsigned int global_temp_old_sz = 0;
 /**
  * @brief nv_mode_cleanup: remove nvspeed runtime files and directory.
  *
- * Unlinks the binaryfs and legacy temp counters and the curve file under
- * NVSPEED_PATH and removes the directory. Removing the counters lets readers
- * detach instead of serving a stale temperature. The lock file is deliberately
- * kept: unlinking it lets a second instance lock a fresh inode while another
- * still holds the old one. Errors are intentionally ignored to make cleanup
- * best-effort.
+ * Unlinks the legacy text temp counter and the curve file under NVSPEED_PATH
+ * and tries to remove the directory. The binaryfs counter and the lock file
+ * are deliberately kept.
+ *
+ * The binaryfs counter must persist across restarts: readers hold an fd that
+ * pins the mapped inode, so unlinking never detaches them - it only splits
+ * them from readers that later map a fresh inode whose seq restarts. Keeping
+ * the path names one identity for every process; a dead writer is detected
+ * through the unchanged seq, not by the path disappearing. The writer still
+ * recovers an empty or legacy-text counter at that path, so a corrupt file
+ * from an older backend does not block a restart.
+ *
+ * The lock file is kept for the same identity reason: unlinking it lets a
+ * second instance lock a fresh inode while another still holds the old one.
+ *
+ * The legacy text temp is still unlinked because it is read by path (no fd is
+ * pinned between reads) and its absence is what tells those readers there is
+ * no temperature; the curve file is per-run metadata rewritten at startup.
+ * Errors are intentionally ignored to make cleanup best-effort.
  *
  * @pre NVSPEED_PATH and file-name macros are valid C strings.
  *
  * @return void No value is returned.
- * @post Runtime files are removed when permitted by the filesystem; failures are ignored.
+ * @post The counter and lock file persist; other runtime files are removed when permitted by the filesystem; failures are ignored.
  * @par Side Effects:
  *   Performs unlink/rmdir filesystem operations.
  * @par Threading and Reentrancy:
@@ -284,7 +297,8 @@ static void
 nv_mode_cleanup(void)
 {
 	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_TEMP);
-	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS);
+	/* Keep the binaryfs counter: readers pin its inode, and a new inode would
+	 * restart seq. Its path is the shared identity across restarts. */
 	(void)unlink(NVSPEED_PATH "/" NVSPEED_FILE_CURVE);
 	/* Keep the lock file: removing it would let two instances lock different
 	 * inodes. flock is released by closing the descriptor (or process exit). */
@@ -305,7 +319,7 @@ nv_mode_cleanup(void)
  * @pre Global NVML/device state is either uninitialized or initialized by nv_init/nv_mainloop.
  *
  * @return void No value is returned.
- * @post NVML is shut down if it was initialized; nv is freed and set to NULL; runtime files are best-effort removed.
+ * @post NVML is shut down if it was initialized; nv is freed and set to NULL; the binaryfs counter persists and other runtime files are best-effort removed.
  * @par Side Effects:
  *   Calls NVML restore/shutdown APIs, frees heap memory, writes warnings to stderr,
  *   and removes runtime files through nv_mode_cleanup.

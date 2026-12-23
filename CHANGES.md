@@ -1,5 +1,95 @@
 # Changelog
 
+## 2026-12-24 00:20 WIB
+
+### Tests: adapt the sequence expectations to the packed binaryfs contract
+
+- **`binaryfs.h` (shared)**: the counter is now ONE atomic word,
+  `packed = (seq32 << 32) | value32` with `seq32 = (version8 << 24) | counter24`.
+  The seqlock parity protocol is gone: the version is bumped at each write
+  start, the counter increments once per publish, and `seq` is meant for
+  equality comparison only (heartbeat/stale detection), never ordering.
+- **`test/unit/nvspeed/nv_mainloop_zero_devices`**: replaces the old
+  parity/`seq == 2`/`restart << 32` asserts with the new invariants: `seq`
+  advanced from its initial 0, the counter half advanced by exactly one, and
+  the version half is exactly one write epoch (the counter increment does not
+  carry into it). No evenness is asserted.
+- **`test/unit/nvspeed/nv_mainloop_bfs_seq_heartbeat`** and
+  **`test/unit/nvspeed/nv_mainloop_bfs_stale_file`**: `seq2 > seq1` becomes
+  `seq2 != seq1` - a changed `seq` is the documented heartbeat signal, while
+  ordering is not guaranteed.
+- **`test/unit/nvspeed/nv_cleanup_side_effects`**: comment updated (no
+  "monotonic" claim).
+
+## 2026-12-23 23:07 WIB
+
+### Tests: cover unsupported fan-speed/fan-count queries in `nv_init`
+
+- **`test/include/fake_nvml.h`**: adds per-query `unsupported_fanspeed_mask`
+  and `unsupported_numfans_mask` (default 0, so existing tests are unchanged)
+  so a device can support min/max speed but not the fan-speed or fan-count
+  query. The existing per-device `unsupported_mask` is preserved via a small
+  `nvml_fake_mask_unsupported()` helper.
+- **`test/unit/nvspeed/nv_init_unsupported_fan_queries`**: new test. Device 0
+  returns `NVML_ERROR_NOT_SUPPORTED` from the fan-speed query - it is skipped
+  before the fan-count query (num_fans stays 0, no fan-count call). Device 1
+  returns it from the fan-count query - treated as fanless, not fatal.
+- Coverage: lines 98.8% -> 99.5% (395 -> 398 of 400), branches 86.3% -> 86.9%
+  (283 -> 285 of 328); nvspeed.c:535 and nvspeed.c:551 are now covered.
+
+## 2026-12-23 22:30 WIB
+
+### Keep the binaryfs counter across restarts
+
+- **`nvspeed.c` `nv_mode_cleanup()`**: no longer unlinks
+  `NVSPEED_FILE_TEMP_BFS`. Invariant: the counter path persists across
+  restarts, so readers keep the same inode and a restarted writer continues
+  the same `seq`. Readers pin the mapped inode with their fd, so unlinking
+  never detached them - it only split them from later readers of a fresh file
+  whose `seq` restarts. Dead writers are detected by an unchanged `seq`, not
+  by the path disappearing. An empty or legacy-text file at the path is still
+  recovered by the writer. The lock file keeps its existing keep-in-place
+  behavior for the same identity reason.
+- The legacy text temp (`NVSPEED_FILE_TEMP`) is still unlinked: it is read by
+  path with no fd pinned between reads, and its absence is the "no
+  temperature" signal for those readers. The curve file is per-run metadata
+  rewritten at startup, so it is still unlinked too. Neither has the mmap
+  identity contract of the binaryfs counter.
+- **`README.md`**: documents the persistence invariant next to the `seq`
+  heartbeat.
+- **Tests**: `nv_cleanup_side_effects` and `e2e_temp_enabled` now assert the
+  counter survives cleanup with the same device/inode and value;
+  `nv_mainloop_bfs_stale_file` asserts the next run reuses the inode and
+  advances `seq` (plus external removal still recreates it) and keeps the
+  legacy-text recovery case.
+
+## 2026-12-23 20:22 WIB
+
+### Test tooling: per-run test temp dir, always cleaned (TOP H1/H2)
+
+- **`build.py`**: `test_tmpdir()` now creates a private `mkdtemp` directory
+  per run instead of the shared `/tmp/nvspeed-tests-<uid>`; concurrent runs
+  (worktrees, agents, fuzz + tests) no longer delete each other's files. An
+  explicit `NVSPEED_TEST_TMPDIR` is still honoured and is never removed by
+  cleanup. `run_legacy_nvml()`, `run_coverage()` and `run_sanitizers()` clean
+  the directory in a `finally`, so a failed run no longer leaks it.
+- **`test/tooling/test_build_tmpdir.py`**: unit tests for the lifecycle
+  (distinct dir per process, env override kept, cleanup removes the private
+  dir, cleanup on failure); `build.py test` runs them after the C suite.
+
+No production logic changed.
+
+## 2026-12-23 12:10 WIB
+
+### Add lower hardware-range clamp test (test only)
+
+- **`test/unit/nvspeed/nvspeed/nv_mainloop_clamp_hw_min_range.c`**: covers the
+  `speed < nv[i].speed_min` arm in `nv_mainloop()`; the existing
+  `nv_mainloop_clamp_hw_range` test only exercised the upper bound. Asserts the
+  fan is commanded at the hardware minimum and `speed_last` is updated.
+
+No production logic changed.
+
 ## 2026-12-22 23:51 WIB
 
 ### Clamp published temperature; fix `STEPDOWN_MAX == 0` and `EINTR` write retry

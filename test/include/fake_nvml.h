@@ -57,6 +57,8 @@ struct nvml_fake_state {
 	int fail_fanspeed;
 	int fail_numfans;
 	unsigned int unsupported_mask;
+	unsigned int unsupported_fanspeed_mask;
+	unsigned int unsupported_numfans_mask;
 	int fail_temp;
 	int fail_temp_v;
 	int fail_set_speed;
@@ -151,9 +153,15 @@ nvmlDeviceGetHandleByIndex(unsigned int index, nvmlDevice_t *device)
 }
 
 static NVML_FAKE_UNUSED int
+nvml_fake_mask_unsupported(unsigned int mask, nvmlDevice_t device)
+{
+	return (int)((mask >> nvml_fake_index(device)) & 1u);
+}
+
+static NVML_FAKE_UNUSED int
 nvml_fake_unsupported(nvmlDevice_t device)
 {
-	return (int)((nvml_fake.unsupported_mask >> nvml_fake_index(device)) & 1u);
+	return nvml_fake_mask_unsupported(nvml_fake.unsupported_mask, device);
 }
 
 static NVML_FAKE_UNUSED nvmlReturn_t
@@ -173,7 +181,8 @@ static NVML_FAKE_UNUSED nvmlReturn_t
 nvmlDeviceGetFanSpeed(nvmlDevice_t device, unsigned int *speed)
 {
 	++nvml_fake.fanspeed_calls;
-	if (nvml_fake_unsupported(device))
+	if (nvml_fake_unsupported(device) ||
+	    nvml_fake_mask_unsupported(nvml_fake.unsupported_fanspeed_mask, device))
 		return NVML_ERROR_NOT_SUPPORTED;
 	if (nvml_fake.fail_fanspeed)
 		return NVML_ERROR_UNKNOWN;
@@ -185,7 +194,8 @@ static NVML_FAKE_UNUSED nvmlReturn_t
 nvmlDeviceGetNumFans(nvmlDevice_t device, unsigned int *num)
 {
 	++nvml_fake.numfans_calls;
-	if (nvml_fake_unsupported(device))
+	if (nvml_fake_unsupported(device) ||
+	    nvml_fake_mask_unsupported(nvml_fake.unsupported_numfans_mask, device))
 		return NVML_ERROR_NOT_SUPPORTED;
 	if (nvml_fake.fail_numfans)
 		return NVML_ERROR_UNKNOWN;

@@ -35,9 +35,16 @@ test_spec_nv_mainloop_zero_devices(void)
 	T_ASSERT_EQ(nvml_fake.set_speed_calls, 0);
 	T_ASSERT_EQ(test_bfs_read_seq(&value, &seq), 0);
 	T_ASSERT_EQ(value, 0);
-	/* one publish: the binaryfs seqlock bumps seq twice (odd while writing,
-	 * even once the value is consistent) */
-	T_ASSERT_EQ(seq, 2);
+	/* Exactly one publish. seq is packed as (version << 24) | counter
+	 * (binaryfs.h): the counter half advances by exactly one per publish and
+	 * the version half is bumped once at the write start, inside its own
+	 * field - the counter increment never carries into it. There is no
+	 * parity meaning and seq is for equality comparison only, never
+	 * ordering, so do not pin the whole seq to a magic number. The counter
+	 * half starts at 0 because test_reset_all removes the counter file. */
+	T_ASSERT(seq != 0);
+	T_ASSERT_EQ(seq & UINT64_C(0xFFFFFF), 1);
+	T_ASSERT_EQ((seq >> 24) & UINT64_C(0xFF), 1);
 	test_free_devices();
 	return 0;
 }

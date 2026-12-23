@@ -47,6 +47,13 @@ reads and `dwmblocks-fast` renders `?` after `USE_NVSPEED_BFS_STALE_TICKS`
 (3) unchanged renders. A failed publish does not bump `seq`; the next
 successful loop does.
 
+The counter file persists across daemon restarts: cleanup keeps it (as it
+keeps the lock file) so every process keeps naming the same inode and a
+restarted writer continues the same `seq` instead of splitting readers
+between an old pinned inode and a fresh counter. A reader detects a dead
+writer by the unchanged `seq`, never by the file disappearing. An empty or
+legacy-text file at the counter path is still recovered by the writer.
+
 The legacy text file backend (`NVSPEED_PRINT_TEMP`) is kept: it writes
 **millidegrees Celsius** (e.g. `45000\n` for 45 °C) to `/tmp/nvspeed/temp`,
 mimicking hwmon sysfs. Select a backend in `config.h` and rebuild.
