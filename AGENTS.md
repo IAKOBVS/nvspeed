@@ -54,10 +54,6 @@ The legacy text backend (`NVSPEED_PRINT_TEMP`) is kept: it writes
 - No CI, no linter/formatter, no typechecker — `CFLAGS` include `-fanalyzer -Wall -Wextra -Wpedantic` for static analysis at build time.
 - Tests (`make test`) test `nv_step`, fan curve table integrity, and macros. No GPU required.
 
-## Conventions
-
-- Every change must be documented in `CHANGES.md` with date/time, rationale, and affected files.
-
 ## Commands
 
 ```sh
