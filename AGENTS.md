@@ -32,7 +32,8 @@ CPPFLAGS=-DDEBUG=1 make
 
 The daemon publishes the current GPU temperature (max across all devices) every
 `INTERVAL` seconds for other processes (`cfan`, `dwmblocks-fast`), using
-`../binaryfs/binaryfs.h` by default: an `int64_t` in **whole degrees Celsius**
+`lib/binaryfs/binaryfs.h` by default: a `uint32_t` value (passed/read through
+the `int64_t` API, restricted to `[0, UINT32_MAX]`) in **whole degrees Celsius**
 in the mmap'd counter `/tmp/nvspeed/temp.bfs` (`NVSPEED_TEMP_BFS 1`). Readers use
 `bfs_read_weak()`, which is non-blocking and returns the last published value.
 Every loop publishes (even an unchanged temperature), bumping an atomic `seq`

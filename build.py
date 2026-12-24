@@ -43,7 +43,7 @@ GROUP_EXTRA_FLAGS: Final[dict[tuple[str, ...], tuple[str, ...]]] = {
 TEST_HEADERS: Final[tuple[str, ...]] = (
     "config.h",
     "macros.h",
-    "lib/binaryfs.h",
+    "lib/binaryfs/binaryfs.h",
     "nvspeed.c",
     "nvspeed-print.c",
     "test/include/test.h",
@@ -488,7 +488,7 @@ def build_flags(selected_profile: str) -> tuple[list[str], list[str], list[str]]
     else:
         cflags.extend(flag for flag in BASE_CFLAGS if flag not in DEV_DROP_FLAGS)
         cflags.append("-DENABLE_ASSERTS")
-    return cflags, ["-Ilib", *env_tokens("CPPFLAGS")], env_tokens("LDFLAGS")
+    return cflags, ["-Ilib/binaryfs", *env_tokens("CPPFLAGS")], env_tokens("LDFLAGS")
 
 
 def ensure_config(root: Path) -> None:
@@ -575,7 +575,7 @@ def write_ninja(
         products = ["nvspeed", "nvspeed-print", *objects]
         lines.extend(
             [
-                "build nvspeed.o: cc nvspeed.c | config.h macros.h lib/binaryfs.h",
+                "build nvspeed.o: cc nvspeed.c | config.h macros.h lib/binaryfs/binaryfs.h",
                 "  src = nvspeed.c",
                 "build nvspeed: link nvspeed.o",
                 "build nvspeed-print.o: cc nvspeed-print.c | config.h macros.h",
@@ -823,7 +823,7 @@ def gcovr_report(root: Path) -> int:
 
 def run_coverage(root: Path, ninja: str) -> int:
     cflags = coverage_flags()
-    cppflags = [*COVERAGE_DEFINES, "-Ilib", *env_tokens("CPPFLAGS")]
+    cppflags = [*COVERAGE_DEFINES, "-Ilib/binaryfs", *env_tokens("CPPFLAGS")]
     ldflags = env_tokens("LDFLAGS")
     tmp_root = test_tmpdir()
     groups = relocate_groups(
@@ -891,7 +891,7 @@ def run_safety(root: Path) -> int:
 
 def run_sanitizers(root: Path, ninja: str) -> int:
     cflags = sanitizer_flags()
-    cppflags = ["-Ilib", *env_tokens("CPPFLAGS")]
+    cppflags = ["-Ilib/binaryfs", *env_tokens("CPPFLAGS")]
     ldflags = env_tokens("LDFLAGS")
     tmp_root = test_tmpdir()
     groups = relocate_groups(

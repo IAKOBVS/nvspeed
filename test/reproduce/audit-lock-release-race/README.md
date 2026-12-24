@@ -27,7 +27,7 @@
 cd /home/james/.local/src/iakobvs-workspace/nvspeed
 mkdir -p /tmp/opencode/nvspeed-repro-build /tmp/opencode/nvspeed-repro-tmp
 gcc -std=gnu11 -g -O0 -Wall -Wextra -Wno-unused-function -Wno-unused-variable \
-    -I. -Ilib -DNVSPEED_TEST_TMPDIR='"/tmp/opencode/nvspeed-repro-tmp"' \
+    -I. -Ilib/binaryfs -DNVSPEED_TEST_TMPDIR='"/tmp/opencode/nvspeed-repro-tmp"' \
     test/reproduce/audit-lock-release-race/repro.c \
     -o /tmp/opencode/nvspeed-repro-build/audit-lock-release-race
 ulimit -c 0

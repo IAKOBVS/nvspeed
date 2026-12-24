@@ -19,8 +19,9 @@
 #	define NVSPEED_FILE_TEMP_BFS "temp.bfs"
 
 /* Compile-time switch: if defined as 1, the daemon publishes the current GPU
- * temperature (max across devices, whole degrees Celsius) as an int64 counter
- * through binaryfs (mmap'd shared memory, see ../binaryfs/binaryfs.h) at
+ * temperature (max across devices, whole degrees Celsius) as a uint32 value
+ * (int64 API, 0..UINT32_MAX) through binaryfs (mmap'd shared memory, see
+ * lib/binaryfs/binaryfs.h) at
  * NVSPEED_PATH "/" NVSPEED_FILE_TEMP_BFS every INTERVAL seconds. Readers use
  * bfs_read_weak() and never block. This is the default IPC backend.
  * Every publish bumps the counter seq (the writer heartbeat readers use to

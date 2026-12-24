@@ -16,7 +16,7 @@
 cd /home/james/.local/src/iakobvs-workspace/nvspeed
 mkdir -p /tmp/opencode/nvspeed-repro-build /tmp/opencode/nvspeed-repro-tmp
 gcc -std=gnu11 -g -O0 -Wall -Wextra -Wno-unused-function -Wno-unused-variable \
-    -I. -I test/include -Ilib \
+    -I. -I test/include -Ilib/binaryfs \
     -DNVSPEED_TEST_TMPDIR='"/tmp/opencode/nvspeed-repro-tmp"' -DENABLE_ASSERTS \
     test/reproduce/f8-fanless-gpu/repro.c \
     -o /tmp/opencode/nvspeed-repro-build/f8-fanless-gpu

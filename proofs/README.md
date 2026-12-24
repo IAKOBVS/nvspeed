@@ -85,7 +85,7 @@ The harness's own 9 assertions and the 4 internal `NVSPEED_ASSERT`s of
 `nv_step` (`nvspeed.c:574-577`) all hold.
 
 ```sh
-cbmc -I. -Ilib -Itest/include -DENABLE_ASSERTS --function main --unwind 4 \
+cbmc -I. -Ilib/binaryfs -Itest/include -DENABLE_ASSERTS --function main --unwind 4 \
      --bounds-check --pointer-check proofs/cbmc/nv_step_harness.c
 # ** 0 of 983 failed (1 iterations)
 # VERIFICATION SUCCESSFUL

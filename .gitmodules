@@ -1,0 +1,3 @@
+[submodule "lib/binaryfs"]
+	path = lib/binaryfs
+	url = https://github.com/iakobvs/binaryfs.git

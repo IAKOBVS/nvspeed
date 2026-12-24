@@ -14,10 +14,13 @@ $ makepkg -si
 ```
 # Building
 ## Dependencies
-CUDA: for getting GPU temperature and setting fan speed with NVML
+- CUDA: for getting GPU temperature and setting fan speed with NVML
+- [binaryfs](https://github.com/iakobvs/binaryfs): GPU temperature IPC header, checked out at `lib/binaryfs` via git submodule
 ```
 # Install dependencies
 $ your-package-manager-install cuda
+# Clone with --recurse-submodules, or initialize the submodule in an existing checkout:
+$ git submodule update --init --recursive
 $ make config
 # Configure config.h, and the Makefile
 $ make
@@ -33,9 +36,11 @@ Temperature and fan speed are configured in config.h.
 
 ### Temperature IPC (`NVSPEED_TEMP_BFS`)
 By default the daemon publishes the current GPU temperature (max across all
-devices) as an `int64_t` in **whole degrees Celsius** through
-[`binaryfs`](../binaryfs/binaryfs.h) at `/tmp/nvspeed/temp.bfs` every
-`INTERVAL` seconds. Readers use `bfs_read_weak()` and never block.
+devices) as a `uint32_t` value in **whole degrees Celsius** through
+[`binaryfs`](https://github.com/iakobvs/binaryfs) at `/tmp/nvspeed/temp.bfs` every
+`INTERVAL` seconds. The `bfs_write()`/`bfs_read_weak()` API uses `int64_t` and
+accepts values in `[0, UINT32_MAX]`, stored in the low 32 bits of the packed
+counter word. Readers use `bfs_read_weak()` and never block.
 
 The writer heartbeat is the counter's `seq`: every loop iteration publishes
 the current value (even when unchanged) and bumps `seq` once, so `seq`

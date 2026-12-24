@@ -14,7 +14,7 @@
  *   fixed_point       a converged speed is idempotent.
  *
  * Run (from the nvspeed repo root):
- *   cbmc -I. -Ilib -Itest/include -DENABLE_ASSERTS --unwind 4 \
+ *   cbmc -I. -Ilib/binaryfs -Itest/include -DENABLE_ASSERTS --unwind 4 \
  *        --bounds-check --pointer-check \
  *        proofs/cbmc/nv_step_harness.c
  */
