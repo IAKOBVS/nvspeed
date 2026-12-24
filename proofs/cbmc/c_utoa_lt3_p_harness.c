@@ -24,6 +24,8 @@
 #include "nvspeed_fixture.h"
 #include <assert.h>
 
+#include "cprover_stubs.h"
+
 #define SENTINEL '#'
 
 int

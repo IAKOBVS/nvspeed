@@ -22,6 +22,8 @@
 #include "nvspeed_fixture.h"
 #include <assert.h>
 
+#include "cprover_stubs.h"
+
 static unsigned int
 step_floor(unsigned int last)
 {

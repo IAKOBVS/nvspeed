@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-24 12:13 WIB
+
+### Proofs: declare CBMC builtins and `nondet_uint` in a local stub header
+
+- **`proofs/cbmc/cprover_stubs.h`**: new header declaring `__CPROVER_assert`,
+  `__CPROVER_assume` and `nondet_uint()`, so clangd/LSP no longer reports them
+  as undeclared. Declarations only, so CBMC still treats them as builtins.
+- **`proofs/cbmc/c_utoa_lt3_p_harness.c`** and
+  **`proofs/cbmc/nv_step_harness.c`**: include `cprover_stubs.h`.
+
 ## 2026-12-24 00:20 WIB
 
 ### Tests: adapt the sequence expectations to the packed binaryfs contract
